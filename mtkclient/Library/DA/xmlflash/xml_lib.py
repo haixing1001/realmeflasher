@@ -886,113 +886,114 @@ class DAXML(metaclass=LogBase):
         return True
 
     def _sla_overflow_try(self) -> bool:
-        """DA-SLA 帧长回绕尝试 + 探针。
+        """DA-SLA 处置：默认只做只读诊断；破坏性帧需显式开启。
 
-        常量取自 miku2.dll 常量表 _SLA_OVERFLOW_ANNOUNCE：
-            EF EE EE EF 01 00 00 00 FF FF FF 7F
-        拆成 XFLASH 帧头 = [magic][type=DT_PROTOCOL_FLOW][length=0x7FFFFFFF]，
-        宣告 2GB 负载但不发送。
+        两轮真机结论
+        ------------
+        裸 XFLASH 帧头 [magic=0xFEEEEEEF][type=1][length=0x7FFFFFFF] 发出后，
+        DA 回一段错位帧（host 侧 xread: Wrong length），紧接着端口掉线
+        （PermissionError(13) / error 31）。两次复现，帧字节可确认正确
+        （raw=efeeeefe01000000ffffff7f）。
+        所以这份 DA 不按"错误路径解除门控"处理，而是直接崩。默认不再发送。
 
-        必须直接写传输层，不能走 self.xsend()：xsend 会再包一层
-        pack("<III", MAGIC, datatype, len(data))，这 12 字节就成了别的帧的
-        payload，DA 看不到 0x7FFFFFFF。
+        默认路径改为诊断：发 CMD:SECURITY-SET-FLASH-POLICY（mtkclient 本来
+        就要发的那条），把 DA 回的 DwnFile 描述符里的 source_file /
+        packet_length 原样打出来。若 DA 宣告了回绕级 packet_length，问题就在
+        host 侧 upload() 的 `bytestowrite -= packet_length` 循环，而不是发帧这一侧。
 
-        本次改动重点在**可观测性**：发帧之后把端口里残留的原始字节直接读出来，
-        并分别用 GET-SYS-PROPERTY 与 READ-PARTITION 两个探针判断能否继续对话。
-        读流一旦错位，后面所有读都拿不到有效帧——只有原始字节能说明 DA 到底回了什么。
+        破坏性帧保留在 MTKFLASHER_SLA_OVERFLOW=1 之后，仅供受控调试。
         """
+        import os as _os
+
+        aggressive = _os.environ.get("MTKFLASHER_SLA_OVERFLOW", "").strip() == "1"
+
+        # ---- 1. 只读诊断：SET-FLASH-POLICY 的描述符 ----
+        result = None
+        try:
+            spec = self.cmd.cmd_security_set_flash_policy(
+                host_offset=0x8000000, length=0x100
+            )
+            result = self.send_command(spec)
+        except Exception as exc:
+            self.error("SLA diag: SET-FLASH-POLICY failed: %s" % exc)
+        if result is not None and hasattr(result, "packet_length"):
+            source = str(getattr(result, "source_file", "") or "")
+            plen = int(getattr(result, "packet_length", 0) or 0)
+            self.info(
+                "SLA diag: DA source_file=%r packet_length=0x%X" % (source, plen)
+            )
+            if plen >= 0x10000000:
+                self.info(
+                    "SLA diag: DA 宣告了回绕级 packet_length，"
+                    "溢出点在 host 侧 upload() 的 bytestowrite 循环"
+                )
+        elif result is not None:
+            self.info("SLA diag: SET-FLASH-POLICY 未返回 DwnFile（%r）" % (result,))
+
+        # ---- 2. 探针：属性可读性与状态 ----
+        state = "unknown"
+        try:
+            data = self.get_sys_property(key="DA.SLA", length=0x200000)
+            if data:
+                text = data.decode("utf-8", "replace") if isinstance(
+                    data, (bytes, bytearray)) else str(data)
+                if "DISABLED" in text:
+                    state = "DISABLED"
+                elif "ENABLED" in text:
+                    state = "ENABLED"
+                self.info("SLA diag: DA.SLA 原文 %r" % text[:96])
+        except Exception as exc:
+            self.error("SLA diag: 读属性失败: %s" % exc)
+        self.info("SLA diag: DA.SLA -> %s" % state)
+        if state == "DISABLED":
+            return True
+
+        if not aggressive:
+            self.info(
+                "SLA diag: 未开启破坏性帧（需 MTKFLASHER_SLA_OVERFLOW=1）；"
+                "该帧已两次打掉端口，默认不再发送"
+            )
+            return False
+
+        # ---- 3. 破坏性帧（仅受控调试）----
         import struct as _struct
         import time as _time
 
         port = getattr(getattr(self, "mtk", None), "port", None)
         write = getattr(port, "usbwrite", None)
         if write is None:
-            self.error("SLA overflow: 拿不到 mtk.port.usbwrite，跳过")
+            self.error("SLA overflow: 拿不到 mtk.port.usbwrite")
             return False
-
-        def raw_tail(tag):
-            """不经 get_response，直接从端口读残留字节，绕过帧解析。"""
-            read = getattr(port, "usbread", None)
-            if read is None:
-                return b""
-            try:
-                chunk = read(256, maxtimeout=1000)
-            except Exception as exc:
-                self.error("SLA overflow: %s raw read failed: %s" % (tag, exc))
-                return None
-            if chunk:
-                self.info(
-                    "SLA overflow: %s raw %d B: %s"
-                    % (tag, len(chunk), chunk[:96].hex())
-                )
-            else:
-                self.info("SLA overflow: %s raw 0 B（端口静默）" % tag)
-            return chunk
-
-        length = 0x7FFFFFFF
         for magic in (0xFEEEEEEF, 0xEFEEEEEF):
-            frame = _struct.pack("<III", magic, 1, length)
-            self.info(
-                "SLA overflow: plant magic=0x%08X length=0x%X raw=%s"
-                % (magic, length, frame.hex())
-            )
+            frame = _struct.pack("<III", magic, 1, 0x7FFFFFFF)
+            self.info("SLA overflow: plant magic=0x%08X raw=%s" % (magic, frame.hex()))
             try:
                 write(frame)
             except Exception as exc:
                 self.error("SLA overflow: plant failed: %s" % exc)
                 return False
-
-            # settle：读到静默为止（最多 0.5s）
             deadline = _time.monotonic() + 0.5
             frames = 0
-            dead = False
             while _time.monotonic() < deadline and frames < 64:
                 try:
                     if not self.get_response():
                         break
                 except Exception as exc:
-                    self.error("SLA overflow: settle broke: %s" % exc)
-                    dead = True
-                    break
+                    self.error("SLA overflow: 端口异常，停止: %s" % exc)
+                    return False
                 frames += 1
             self.info("SLA overflow: settle 0.5s, frames=%d" % frames)
-            if dead:
-                self.error("SLA overflow: 端口异常，停止")
-                return False
-
-            tail = raw_tail("after-plant")
-            if tail is None:
-                self.error("SLA overflow: 端口已不可读，停止")
-                return False
-
-            # 探针 1：DA.SLA 属性
-            state = "unknown"
+            data = None
             try:
                 data = self.get_sys_property(key="DA.SLA", length=0x200000)
-                if data:
-                    text = data.decode("utf-8", "replace") if isinstance(
-                        data, (bytes, bytearray)) else str(data)
-                    if "DISABLED" in text:
-                        state = "DISABLED"
-                    elif "ENABLED" in text:
-                        state = "ENABLED"
-                    else:
-                        self.info("SLA overflow: property text %r" % text[:96])
             except Exception as exc:
-                self.error("SLA overflow: property probe failed: %s" % exc)
-            self.info("SLA overflow: DA.SLA -> %s" % state)
-            if state == "DISABLED":
-                return True
-
-            # 探针 2：读一个扇区（Sakura 的 READ-PARTITION 探针）
-            try:
-                self.readflash(0, 0x200, "", parttype=None, display=False)
-                self.info("SLA overflow: READ-PARTITION probe 返回成功（全权限）")
-                return True
-            except Exception as exc:
-                self.info("SLA overflow: READ-PARTITION probe 失败: %s" % exc)
-
-            raw_tail("after-probes")
+                self.error("SLA overflow: 属性探针失败: %s" % exc)
+            if data:
+                text = data.decode("utf-8", "replace") if isinstance(
+                    data, (bytes, bytearray)) else str(data)
+                if "DISABLED" in text:
+                    self.info("SLA overflow: DA.SLA -> DISABLED")
+                    return True
         return False
 
     def check_sla(self):
