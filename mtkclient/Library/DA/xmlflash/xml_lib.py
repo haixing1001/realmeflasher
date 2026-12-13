@@ -886,26 +886,38 @@ class DAXML(metaclass=LogBase):
         return True
 
     def _sla_overflow_try(self) -> bool:
-        """DA-SLA 处置：默认只做只读诊断；破坏性帧需显式开启。
+        """DA-SLA 认证：走 OPLUS DA 里的 diag-mode 后门（不验签直接放行）。
 
-        两轮真机结论
-        ------------
-        裸 XFLASH 帧头 [magic=0xFEEEEEEF][type=1][length=0x7FFFFFFF] 发出后，
-        DA 回一段错位帧（host 侧 xread: Wrong length），紧接着端口掉线
-        （PermissionError(13) / error 31）。两次复现，帧字节可确认正确
-        （raw=efeeeefe01000000ffffff7f）。
-        所以这份 DA 不按"错误路径解除门控"处理，而是直接崩。默认不再发送。
+        反编译依据（DA2，load=0x40000000）
+        ----------------------------------
+        0x40008C80  CMD:SECURITY-SET-FLASH-POLICY 处理器
+          └ 0x400149CC  包装：把上传块拷进 2MB 缓冲、清零尾部
+               └ 0x4001642C  oplus_security_verify_sec_policy
 
-        默认路径改为诊断：发 CMD:SECURITY-SET-FLASH-POLICY（mtkclient 本来
-        就要发的那条），把 DA 回的 DwnFile 描述符里的 source_file /
-        packet_length 原样打出来。若 DA 宣告了回绕级 packet_length，问题就在
-        host 侧 upload() 的 `bytestowrite -= packet_length` 循环，而不是发帧这一侧。
+        FUN_4001642c 开头：
 
-        破坏性帧保留在 MTKFLASHER_SLA_OVERFLOW=1 之后，仅供受控调试。
+            memcpy(&DAT_40090e00, buf + 0x700, 5);      // 取 buf[0x700..0x704]
+
+            if (DAT_40090e01 == 0x1c) { ... }                    // "this is read back mode"
+            else if (DAT_40090e01 == 0x1d) {
+                log("[OPLUS] this is diag mode , %d");
+                status = 5;
+                return 0;                              // ← 直接成功，跳过签名校验
+            }
+            ... 之后才 Set public key + 验签
+
+        即 buf[0x701] == 0x1D 时 DA 认为是 diag 模式并放行。
+        mtkclient 原来送 b"\x00" * 0x100，长度只有 0x100，2MB 缓冲其余清零，
+        于是 buf[0x701] == 0 掉进签名校验 → 0xE0000010。这就是根因。
+
+        本方法构造 0x702 字节的块：buf[0x700]=0x19（Dev Mode 标记）、
+        buf[0x701]=0x1D（diag 模式），走 DA 自己的 handle_sla 上传。
+
+        成功后把 self.handle_sla 换成恒 True：
+        原流程紧接着还会再调一次 handle_sla(dummy)，这样它自然通过，
+        reinit / check_lifecycle / 扩展补丁等后续步骤全部照旧执行。
         """
-        import os as _os
-
-        aggressive = _os.environ.get("MTKFLASHER_SLA_OVERFLOW", "").strip() == "1"
+        import struct as _struct
 
         # ---- 1. 只读诊断：SET-FLASH-POLICY 的描述符 ----
         result = None
@@ -917,20 +929,34 @@ class DAXML(metaclass=LogBase):
         except Exception as exc:
             self.error("SLA diag: SET-FLASH-POLICY failed: %s" % exc)
         if result is not None and hasattr(result, "packet_length"):
-            source = str(getattr(result, "source_file", "") or "")
-            plen = int(getattr(result, "packet_length", 0) or 0)
             self.info(
-                "SLA diag: DA source_file=%r packet_length=0x%X" % (source, plen)
+                "SLA diag: DA source_file=%r packet_length=0x%X"
+                % (str(getattr(result, "source_file", "") or ""),
+                   int(getattr(result, "packet_length", 0) or 0))
             )
-            if plen >= 0x10000000:
-                self.info(
-                    "SLA diag: DA 宣告了回绕级 packet_length，"
-                    "溢出点在 host 侧 upload() 的 bytestowrite 循环"
-                )
-        elif result is not None:
-            self.info("SLA diag: SET-FLASH-POLICY 未返回 DwnFile（%r）" % (result,))
 
-        # ---- 2. 探针：属性可读性与状态 ----
+        # ---- 2. OPLUS diag-mode 后门 ----
+        blob = bytearray(0x702)
+        blob[0x700] = 0x19          # Dev Mode 标记
+        blob[0x701] = 0x1D          # diag mode → oplus_security_verify_sec_policy 直接 return 0
+        self.info(
+            "SLA: 发送 0x%X 字节认证块，buf[0x700]=0x%02X buf[0x701]=0x%02X（diag mode）"
+            % (len(blob), blob[0x700], blob[0x701])
+        )
+        try:
+            accepted = self.handle_sla(data=bytes(blob))
+        except Exception as exc:
+            self.error("SLA: handle_sla 异常: %s" % exc)
+            accepted = False
+
+        if accepted:
+            self.info("SLA: DA 接受了 diag-mode 认证块，下载授权已通过")
+            # 原流程随后还会调 handle_sla(b"\x00"*0x100)，让它直接通过
+            self.handle_sla = lambda *a, **k: True
+            return True
+
+        self.error("SLA: DA 拒绝了 diag-mode 认证块")
+        # ---- 3. 兜底：读回属性看状态 ----
         state = "unknown"
         try:
             data = self.get_sys_property(key="DA.SLA", length=0x200000)
@@ -941,60 +967,10 @@ class DAXML(metaclass=LogBase):
                     state = "DISABLED"
                 elif "ENABLED" in text:
                     state = "ENABLED"
-                self.info("SLA diag: DA.SLA 原文 %r" % text[:96])
         except Exception as exc:
             self.error("SLA diag: 读属性失败: %s" % exc)
         self.info("SLA diag: DA.SLA -> %s" % state)
-        if state == "DISABLED":
-            return True
-
-        if not aggressive:
-            self.info(
-                "SLA diag: 未开启破坏性帧（需 MTKFLASHER_SLA_OVERFLOW=1）；"
-                "该帧已两次打掉端口，默认不再发送"
-            )
-            return False
-
-        # ---- 3. 破坏性帧（仅受控调试）----
-        import struct as _struct
-        import time as _time
-
-        port = getattr(getattr(self, "mtk", None), "port", None)
-        write = getattr(port, "usbwrite", None)
-        if write is None:
-            self.error("SLA overflow: 拿不到 mtk.port.usbwrite")
-            return False
-        for magic in (0xFEEEEEEF, 0xEFEEEEEF):
-            frame = _struct.pack("<III", magic, 1, 0x7FFFFFFF)
-            self.info("SLA overflow: plant magic=0x%08X raw=%s" % (magic, frame.hex()))
-            try:
-                write(frame)
-            except Exception as exc:
-                self.error("SLA overflow: plant failed: %s" % exc)
-                return False
-            deadline = _time.monotonic() + 0.5
-            frames = 0
-            while _time.monotonic() < deadline and frames < 64:
-                try:
-                    if not self.get_response():
-                        break
-                except Exception as exc:
-                    self.error("SLA overflow: 端口异常，停止: %s" % exc)
-                    return False
-                frames += 1
-            self.info("SLA overflow: settle 0.5s, frames=%d" % frames)
-            data = None
-            try:
-                data = self.get_sys_property(key="DA.SLA", length=0x200000)
-            except Exception as exc:
-                self.error("SLA overflow: 属性探针失败: %s" % exc)
-            if data:
-                text = data.decode("utf-8", "replace") if isinstance(
-                    data, (bytes, bytearray)) else str(data)
-                if "DISABLED" in text:
-                    self.info("SLA overflow: DA.SLA -> DISABLED")
-                    return True
-        return False
+        return state == "DISABLED"
 
     def check_sla(self):
         """
