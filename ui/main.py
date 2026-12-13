@@ -708,9 +708,17 @@ class MainWindow(FluentWindow):
             # （最长 600s），无需 GUI 层 watch，直接连接即可。
             self.run_command(["printgpt"], kind="connect", label="读取分区表")
             return
-        # COM 模式：preloader 握手窗口极短（~0.3s）且 COM 口号会漂移，
-        # 先“武装监听”：等新 COM 口出现立即自动连接，人工刷新来不及。
-        self._start_watch()
+        # COM 模式：preloader 握手窗口极短（~0.3s），若等到新口出现再冷启动 Python
+        # 子进程必然错过窗口。若已检测到 MediaTek/Preloader 口则直连该口；
+        # 否则立即预启动 server（--serialport DETECT）在进程内 15ms 高频轮询等插线。
+        port = self._effective_port()
+        port_desc = (self.cmb_port.currentText() if hasattr(self, "cmb_port") else "").lower()
+        if port and ("mediatek" in port_desc or "preloader" in port_desc):
+            self.append_log("[端口] COM 模式直连已发现的 MediaTek 口：%s\n" % port)
+            self.run_command(["printgpt"], kind="connect", label="读取分区表", port_override=port)
+            return
+        self.append_log("[端口] COM 模式：已预启动高速握手会话（DETECT），请立即插线进入 Preloader/BROM…\n")
+        self.run_command(["printgpt"], kind="connect", label="等待 Preloader COM 口…", port_override="DETECT")
 
     def _start_watch(self):
         """记录端口基线并启动 200ms 监听；新 COM 口（优先 MediaTek）出现即连。"""

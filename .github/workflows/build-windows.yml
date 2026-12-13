@@ -1,0 +1,74 @@
+name: Build and Release Windows
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --group dev --frozen
+
+      - name: Run selftest and unit tests
+        shell: pwsh
+        run: |
+          uv run main.py --selftest
+          uv run pytest -v
+
+      - name: Build Windows executable (PyInstaller onedir)
+        shell: pwsh
+        run: |
+          uv run pyinstaller MTKFlasher.spec --noconfirm --clean
+
+      - name: Verify build output and package zip
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist\MTKFlasher\MTKFlasher.exe")) {
+            throw "MTKFlasher.exe was not generated"
+          }
+          if (!(Test-Path "dist\MTKFlasher\_internal\mtkclient\Loader\OPPO_MT6989_DA_2023.bin")) {
+            throw "OPPO_MT6989_DA_2023.bin missing from bundle"
+          }
+          Compress-Archive -Path "dist\MTKFlasher\*" -DestinationPath "MTKFlasher-Windows-x64.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MTKFlasher-Windows-x64
+          path: MTKFlasher-Windows-x64.zip
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}" -like "refs/tags/*") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "v0.3.0-win-b${{ github.run_number }}"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: MTKFlasher ${{ steps.meta.outputs.tag }} (Windows x64)
+          generate_notes: true
+          make_latest: true
+          files: MTKFlasher-Windows-x64.zip

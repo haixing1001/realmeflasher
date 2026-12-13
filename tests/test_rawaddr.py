@@ -47,7 +47,7 @@ def test_prepare_read_user_builds_ro_command():
     assert r["parttype"] is None              # USER 区不传 --parttype
     assert r["start"] == 0x1000
     assert r["size"] == 0x2000
-    assert r["args"] == ["ro", "0x1000", "0x2000", "/tmp/out.bin"]
+    assert r["args"] == ["ro", "0x1000", "0x2000", os.path.abspath("/tmp/out.bin")]
 
 
 def test_prepare_read_boot1_adds_parttype():

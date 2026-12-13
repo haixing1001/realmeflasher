@@ -99,14 +99,22 @@ class SerialClass(DeviceClass):
     def detectdevices(self):
         ids = []
         for port in serial.tools.list_ports.comports():
+            matched = False
             for usbid in self.portconfig:
                 if "ttyUSB" in port.device or "ttyACM" in port.device:
-                    if port.device not in ids:
-                        ids.append(port.device)
+                    matched = True
+                    break
                 elif port.vid == usbid and port.pid in self.portconfig[usbid]:
                     self.info(f"Detected {hex(port.vid)}:{hex(port.pid)} device at: {port.device}")
-                    if port.device not in ids:
-                        ids.append(port.device)
+                    matched = True
+                    break
+            if not matched:
+                desc = (port.description or "").lower()
+                if port.vid in (0x0E8D, 0x22D9) or "mediatek" in desc or "preloader" in desc:
+                    self.info(f"Detected MTK serial port ({port.description}) at: {port.device}")
+                    matched = True
+            if matched and port.device not in ids:
+                ids.append(port.device)
         return sorted(ids)
 
     def set_line_coding(self, baudrate=None, parity=0, databits=8, stopbits=1):

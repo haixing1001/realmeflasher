@@ -88,16 +88,19 @@ class Port(metaclass=LogBase):
         i = 0
         startcmd = b"\xa0\x0a\x50\x05"  # 5F F5 AF FA
         length = len(startcmd)
+        attempts = 0
         try:
-            while i < length:
+            while i < length and attempts < 32:
+                attempts += 1
                 if ep_out(int.to_bytes(startcmd[i], 1, 'little')):
                     v = ep_in(1, timeout=20)  # Do not wait 1 sec, bootloader is only active for 0.3 sec.
                     if len(v) == 1 and v[0] == ~(startcmd[i]) & 0xFF:
                         i += 1
                     else:
                         i = 0
-            self.info("Device detected :)")
-            return True
+            if i == length:
+                self.info("Device detected :)")
+                return True
         except Exception as serr:
             self.debug(str(serr))
             time.sleep(0.005)
@@ -105,8 +108,6 @@ class Port(metaclass=LogBase):
 
     def serial_handshake(self, maxtries=None, loop=0):
         counter = 0
-        if not self.cdc.connected:
-            self.wait_for_device(max_attempts=1, wait=False)
         while 1:  # Workaround for serial port
             try:
                 if not self.cdc.connected:
@@ -114,12 +115,14 @@ class Port(metaclass=LogBase):
                 if maxtries is not None and counter == maxtries:
                     break
                 counter += 1
-                # self.cdc.connected = self.cdc.connect()
-                if self.cdc.connected and self.run_serial_handshake():
-                    self.info("Handshake successful.")
-                    return True
+                if self.cdc.connected:
+                    if self.run_serial_handshake():
+                        self.info("Handshake successful.")
+                        return True
+                    # 端口已打开但握手未成功，关闭后快速重连避免卡在过期句柄
+                    self.cdc.close()
                 else:
-                    if loop == 5:
+                    if loop == 25:
                         sys.stdout.write('\n')
                         self.info("Hint:\n\nPower off the phone before connecting.\n" +
                                   "For brom mode, press and hold vol up, vol dwn, or all hw buttons and " +
@@ -127,13 +130,13 @@ class Port(metaclass=LogBase):
                                   "For preloader mode, don't press any hw button and connect usb.\n"
                                   "If it is already connected and on, hold power for 10 seconds to reset.\n")
                         sys.stdout.write('\n')
-                    if loop >= 10:
+                    if loop % 25 == 0 and loop >= 50:
                         sys.stdout.write('.')
-                    if loop >= 20:
+                    if loop >= 500:
                         sys.stdout.write('\n')
                         loop = 0
                     loop += 1
-                    time.sleep(0.1)
+                    time.sleep(0.015)
                     sys.stdout.flush()
 
             except Exception as serr:
