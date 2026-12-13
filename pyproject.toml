@@ -1,0 +1,45 @@
+[project]
+name = "mtkflasher"
+version = "0.3.0"
+description = "MTK flash/exploit GUI client"
+requires-python = ">=3.12"
+dependencies = [
+    # GUI
+    "PySide6",
+    "PySide6-Fluent-Widgets",
+    # USB
+    "pyusb",
+    "pyserial",
+    # 加解密
+    "pycryptodome",
+    "pycryptodomex",
+    "colorama",
+    # 底层引擎
+    "capstone",
+    "keystone-engine",
+    "keystone",
+    # 解包
+    "protobuf",
+    "bsdiff4",
+    "zstd",
+    "brotli",
+    "httpx",
+    # FUSE 挂载
+    "mfusepy",
+    # 构建
+    "wheel",
+    "setuptools",
+]
+
+# 打包成 exe 才需要的工具，运行时用不到。装法：uv sync --group dev
+# （用 pip 的话：pip install pyinstaller）
+[dependency-groups]
+dev = ["pyinstaller>=6.0", "pytest>=8.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# 让 pytest 能导入项目根目录下的顶层包（ui / mtk_gpt）
+pythonpath = ["."]
+
+[tool.uv]
+package = false

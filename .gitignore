@@ -1,0 +1,32 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ---- 虚拟环境 ----
+.venv/
+venv/
+
+# ---- uv ----
+.uv-cache/
+
+# ---- PyInstaller 打包产物（dist 是发布物、build 是中间缓存，都不进 git）----
+build/
+dist/
+*.spec.bak
+
+# ---- 运行时数据（程序在 exe/py 旁创建的可写目录，存备份/日志）----
+data/
+
+# ---- 日志 ----
+logs/
+*.log
+# 测试夹具里的真实日志样本需要进版本库
+!tests/fixtures/*.log
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

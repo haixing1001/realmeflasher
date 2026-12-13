@@ -1,0 +1,32 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+The executable binaries in this directory (`partition_tools`) are built from
+the Android Open Source Project (AOSP) via:
+https://github.com/Rprop/aosp15_partition_tools
+
+Included binaries:
+- lpmake.exe
+- lpadd.exe
+- lpdumps.exe
+- lpunpack.exe
+- simg2img.exe
+- img2simg.exe
+- ext2simg.exe
+- append2simg.exe
+
+Copyright (C) The Android Open Source Project
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use these files except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+A copy of the Apache License, Version 2.0 is included in the root directory
+of this distribution as `LICENSE`.

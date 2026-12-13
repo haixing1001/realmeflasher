@@ -1,0 +1,33 @@
+# --- GUI ---
+PySide6
+PySide6-Fluent-Widgets
+
+# --- USB ---
+pyusb
+pyserial
+
+# --- 加解密 ---
+pycryptodome
+pycryptodomex
+
+# --- 终端着色 ---
+colorama
+
+# --- 底层引擎 ---
+capstone
+keystone-engine
+keystone
+
+# 解包
+protobuf
+bsdiff4
+zstd
+brotli
+httpx
+
+# --- FUSE 挂载 ---
+mfusepy
+
+# --- 构建 ---
+wheel
+setuptools

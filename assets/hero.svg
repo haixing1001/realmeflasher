@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="100%" role="img" aria-label="MTKFlasher：MediaTek 设备的图形化刷机、备份与救砖工具">
+  <title>MTKFlasher — MediaTek 设备的图形化刷机、备份与救砖工具</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f7f9fa"/>
+      <stop offset="1" stop-color="#eef2f4"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#00a7b3"/>
+      <stop offset="1" stop-color="#2fd0d8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="300" fill="url(#bg)"/>
+
+  <!-- motif: 十六进制偏移刻度 (刷机工具的天然元素) -->
+  <g font-family="'Consolas','DejaVu Sans Mono',monospace" font-size="16" fill="#b6c0c6">
+    <text x="48" y="278">0x00000000</text>
+    <text x="200" y="278">0x00800000</text>
+    <text x="372" y="278">0x01000000</text>
+    <text x="556" y="278">0x04880000</text>
+    <text x="748" y="278">0x0d080000</text>
+    <text x="944" y="278">0x24708000</text>
+  </g>
+  <line x1="48" y1="256" x2="1152" y2="256" stroke="#dde3e7" stroke-width="1"/>
+
+  <!-- 左侧 accent 竖条 -->
+  <rect x="48" y="64" width="6" height="96" rx="3" fill="url(#accent)"/>
+
+  <!-- eyebrow -->
+  <text x="72" y="86" font-family="'Consolas','DejaVu Sans Mono',monospace" font-size="18"
+        fill="#00909b" letter-spacing="2">MTK · PRELOADER / BROM / DA</text>
+
+  <!-- 标题 -->
+  <text x="70" y="146" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif"
+        font-size="62" font-weight="700" fill="#1b2125">MTKFlasher</text>
+
+  <!-- 一句话价值 -->
+  <text x="72" y="192" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif"
+        font-size="24" fill="#54626a">MediaTek 设备的图形化刷机 · 备份 · 救砖工具</text>
+
+  <!-- 关键词标签 (单空格分区风格) -->
+  <g font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif" font-size="17">
+    <g>
+      <rect x="72" y="214" width="128" height="32" rx="8" fill="#ffffff" stroke="#cfd8dd"/>
+      <text x="88" y="236" fill="#2a3439">分区读写</text>
+    </g>
+    <g>
+      <rect x="212" y="214" width="128" height="32" rx="8" fill="#ffffff" stroke="#cfd8dd"/>
+      <text x="228" y="236" fill="#2a3439">一键备份</text>
+    </g>
+    <g>
+      <rect x="352" y="214" width="128" height="32" rx="8" fill="#ffffff" stroke="#cfd8dd"/>
+      <text x="368" y="236" fill="#2a3439">GPT 重建</text>
+    </g>
+    <g>
+      <rect x="492" y="214" width="152" height="32" rx="8" fill="#ffffff" stroke="#cfd8dd"/>
+      <text x="508" y="236" fill="#2a3439">exploit / 救砖</text>
+    </g>
+  </g>
+
+  <!-- 右侧：底层引擎署名 -->
+  <g font-family="'Consolas','DejaVu Sans Mono',monospace" font-size="16" fill="#9aa6ad" text-anchor="end">
+    <text x="1152" y="86">powered by</text>
+    <text x="1152" y="110" fill="#54626a" font-size="19">bkerler/mtkclient</text>
+    <text x="1152" y="140" font-size="15" fill="#8a979e">PySide6 · Fluent · GPLv3</text>
+  </g>
+</svg>
