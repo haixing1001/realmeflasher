@@ -696,6 +696,11 @@ class DAXML(metaclass=LogBase):
                                 if da2.find(long_to_bytes(key.n)) != -1:
                                     rsakey = key
                         if rsakey is None:
+                            try:
+                                from sla_overflow import run_overflow as _sla_overflow
+                                _sla_overflow(self)
+                            except Exception as _e:
+                                self.error(f"SLA overflow patch failed: {_e}")
                             print("No valid sla key found, using dummy auth ....")
                             if b"Transsion" in da2:
                                 # Infinix
