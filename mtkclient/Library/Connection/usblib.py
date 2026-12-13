@@ -447,6 +447,7 @@ class UsbClass(DeviceClass):
                                                       usb.util.endpoint_direction(xe.bEndpointAddress) ==
                                                       usb.util.ENDPOINT_IN)
             self.connected = True
+            self.info(f"Detected USB {hex(self.vid)}:{hex(self.pid)} device")
             return True
         print("Couldn't find CDC interface. Aborting.")
         self.connected = False

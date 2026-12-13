@@ -12,6 +12,11 @@ RE_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # ---------------- 设备 / DA 阶段 ----------------
 RE_DEVICE = re.compile(r"Device detected")
+RE_SERIAL_PORT = re.compile(
+    r"(?:Detected (?:0x[0-9A-Fa-f]+:0x[0-9A-Fa-f]+ device|MTK serial port .*) at:\s*(\S+)"
+    r"|Serial port ready:\s*(\S+))"
+)
+RE_USB_PORT = re.compile(r"Detected USB (0x[0-9A-Fa-f]+:0x[0-9A-Fa-f]+) device")
 RE_MODE = re.compile(r"Detected (\w+) mode")
 RE_CPU = re.compile(r"CPU:\s+(.+?)\s*$")
 RE_HWCODE = re.compile(r"HW code:\s+(0x[0-9A-Fa-f]+)")
@@ -96,7 +101,7 @@ class Session(object):
 
     def __init__(self, kind="connect"):
         self.kind = kind
-        self.device = {"chip": "", "hwcode": "", "hwsub": "", "mode": "",
+        self.device = {"port": "", "chip": "", "hwcode": "", "hwsub": "", "mode": "",
                        "hwver": "", "swver": "", "sbc": "", "daa": "",
                        "disk": "", "target": ""}
         self.steps = [Step(k, t, h) for k, t, h in OP_STEPS.get(kind, _CONN_STEPS)]
@@ -203,6 +208,18 @@ class Session(object):
             if "握手失败" not in self.warnings:
                 self.warnings.append("握手失败：确认已关机插好线，端口稍纵即逝")
             return {"type": "warn", "text": "握手重试中"}
+
+        m = RE_SERIAL_PORT.search(s)
+        if m:
+            port_val = m.group(1) or m.group(2)
+            self.device["port"] = port_val
+            return {"type": "device", "field": "port", "value": port_val}
+
+        m = RE_USB_PORT.search(s)
+        if m:
+            port_val = f"WinUSB ({m.group(1)})"
+            self.device["port"] = port_val
+            return {"type": "device", "field": "port", "value": port_val}
 
         m = RE_MODE.search(s)
         if m:

@@ -69,6 +69,23 @@ def test_mode_parsed():
     assert s.device["mode"] == "regular"
 
 
+def test_port_parsed_serial_and_usb():
+    s1 = sess.Session(kind="connect")
+    evs1 = s1.feed("Detected 0x22d9:0x0006 device at: COM7\n")
+    assert s1.device["port"] == "COM7"
+    assert {"type": "device", "field": "port", "value": "COM7"} in evs1
+
+    s2 = sess.Session(kind="connect")
+    evs2 = s2.feed("Detected MTK serial port (MediaTek PreLoader) at: COM9\n")
+    assert s2.device["port"] == "COM9"
+    assert {"type": "device", "field": "port", "value": "COM9"} in evs2
+
+    s3 = sess.Session(kind="connect")
+    evs3 = s3.feed("Detected USB 0xe8d:0x2000 device\n")
+    assert s3.device["port"] == "WinUSB (0xe8d:0x2000)"
+    assert {"type": "device", "field": "port", "value": "WinUSB (0xe8d:0x2000)"} in evs3
+
+
 def test_summary_combines_fields():
     s = _feed_all()
     text = s.summary()

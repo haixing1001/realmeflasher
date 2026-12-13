@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (  # noqa: F401  (表格项仍用原生)
 
 from . import config, theme
 from .fluent import (
-    PushButton, PrimaryPushButton, ComboBox, ProgressBar, confirm,
+    PushButton, PrimaryPushButton, ComboBox, LineEdit, ProgressBar, confirm,
     FluentWindow, FluentIcon, Card, FlowLayout,
     TransparentPushButton, SmoothScrollArea, TreeWidget, HintCard,
     BodyLabel, CaptionLabel, TableWidget, setStyleSheet, transparent_scroll,
@@ -51,6 +51,7 @@ def _status_dot(color):
 
 # 设备概览字段：(键, 显示标签)。供 _build_body 建表 + on_device 回填共用。
 _INFO_FIELDS = [
+    ("port", "可用端口"),
     ("chip", "芯片"), ("hwcode", "HW Code"), ("mode", "模式"),
     ("hwver", "HW Ver"), ("swver", "SW Ver"), ("target", "Target CFG"),
     ("sbc", "SBC"), ("daa", "DAA"),
@@ -78,6 +79,7 @@ class MainWindow(FluentWindow):
         self.device_meta = {}   # 最近一次连接的 {sector_size,total_sectors,disk_size}
         self.busy = False
         self.port = ""
+        self._connected_port = ""
         self.da_loader = ""
         self.preloader = ""
         self.auth = ""
@@ -220,7 +222,7 @@ class MainWindow(FluentWindow):
         self.cmb_preset.currentIndexChanged.connect(self._on_preset_changed)
         gl.addWidget(self.cmb_preset, 0, 1, 1, 3)
 
-        # 行 1：连接模式 | 端口
+        # 行 1：连接模式 | 可用端口（只读显示，完全自动识别）
         gl.addWidget(lbl("连接模式"), 1, 0)
         self.cmb_mode = fixed(ComboBox())
         # WinUSB 是 Windows 专有驱动模型；Linux 走 libusb/usbfs，同一代码路径
@@ -229,12 +231,14 @@ class MainWindow(FluentWindow):
         # 默认 WinUSB：走 libusb 自动握手，不受 COM 口号漂移影响，
         # 对 preloader 极短的握手窗口（~0.3s）更稳。COM 作为可选备选。
         self.cmb_mode.addItem(self._usb_label + "（默认）", userData="usb")
-        self.cmb_mode.addItem("COM 串口（可选）", userData="com")
-        self.cmb_mode.currentIndexChanged.connect(self.refresh_ports)
+        self.cmb_mode.addItem("COM 串口（自动探测）", userData="com")
+        self.cmb_mode.currentIndexChanged.connect(self._on_mode_changed)
         gl.addWidget(self.cmb_mode, 1, 1)
-        gl.addWidget(lbl("端口"), 1, 2)
-        self.cmb_port = fixed(ComboBox())
-        gl.addWidget(self.cmb_port, 1, 3)
+        gl.addWidget(lbl("可用端口"), 1, 2)
+        self.txt_port = fixed(LineEdit())
+        self.txt_port.setReadOnly(True)
+        self.txt_port.setPlaceholderText("自动探测中…")
+        gl.addWidget(self.txt_port, 1, 3)
 
         # 行 2：DA | Preloader（次操作 PushButton，文件名回填到按钮文本）
         gl.addWidget(lbl("DA 引导"), 2, 0)
@@ -249,17 +253,13 @@ class MainWindow(FluentWindow):
             self.btn_pl, "清除已选 Preloader",
             lambda: self._set_preloader("", log=True)), 2, 3)
 
-        # 行 3：Auth | 刷新端口（次操作）
+        # 行 3：Auth（可选，支持清空）
         gl.addWidget(lbl("Auth"), 3, 0)
         self.btn_auth = PushButton("选择 Auth…")
         self.btn_auth.clicked.connect(self.pick_auth)
         gl.addWidget(file_picker_row(
             self.btn_auth, "清除已选 Auth（Preloader 模式通常无需 Auth）",
             lambda: self._set_auth("", log=True)), 3, 1)
-        self.btn_refresh = PushButton("刷新端口")
-        self.btn_refresh.setFixedHeight(32)
-        self.btn_refresh.clicked.connect(self.refresh_ports)
-        gl.addWidget(self.btn_refresh, 3, 3)
 
         # 行 4：ME_ID(0xE1) 跳过开关（跨 4 列）。目标机型普遍禁用 0xE1，默认勾选
         # 让 get_meid() 直接返回 None，避免连接时在 "SW Ver" 后卡死等待。
@@ -352,13 +352,12 @@ class MainWindow(FluentWindow):
         self._usb_label = "WinUSB" if os.name == "nt" else "USB(libusb)"
         # 连接方式说明（持久 HintCard，替代散落长文本）
         dv.addWidget(HintCard(
-            "默认 USB(libusb) 模式：走 mtkclient 自动握手，不受 COM 口号漂移影响，"
-            "对 preloader 极短的握手窗口（约 0.3s）更稳。适用于 MT6991 的 DA / Auth 已自动载入，"
-            "如需换用其他引导文件可点对应按钮选择。\n\n"
-            "COM 串口仅作后备，能力受限：口号会漂移、握手窗口更难抓、带宽远低于 USB；"
-            "且 exploit 救砖不可用——默认 kamakiri2 及 kamakiri 家族依赖 USB 控制传输"
-            "（串口无 CDC 通道），串口下仅 amonet / hashimoto 在代码上可行。"
-            "要做 exploit 救砖，请务必用 %s 模式。" % self._usb_label,
+            "全自动识别端口，无需手动指定：默认 %s 模式通过 libusb 自动握手；"
+            "COM 串口模式始终传入 DETECT，点击「读取分区表」后立即预启动会话并以 15ms "
+            "高频轮询自动捕获新接入的 MediaTek/OPPO 串口，并在「可用端口」显示实际连上的设备。\n\n"
+            "如需使用 kamakiri2 等底层 USB exploit 救砖，请务必使用 %s 模式"
+            "（COM 串口无 USB 控制传输通道，仅适用于自带适配 DA 的 Preloader/BROM 握手）。"
+            % (self._usb_label, self._usb_label),
             level="info"))
         dv.addWidget(self._build_conn_settings())
         # 概览卡保持紧凑自然高度（不设 stretch 填满视口）：8 行表格行高舒适，
@@ -504,137 +503,77 @@ class MainWindow(FluentWindow):
                                    "write", "erase", "reset"})
         self.btn_connect.setText("停止" if state is AppState.WORKING else "读取分区表")
         self.btn_connect.setEnabled(True)
-        self.btn_refresh.setEnabled("refresh" in allowed)
         for page in (self.tab_part, self.tab_tools, self.tab_gpt,
                      self.tab_backup, self.tab_super, self.tab_flash,
                      self.tab_payload):
             page.set_enabled(allowed)
 
-    # ---------------- 动作
-    def _ports_now(self):
-        """枚举当前系统串口，返回 [(设备名, 描述), ...]。"""
+    # ---------------- 动作：全自动端口探测与状态显示
+    def _detect_mtk_ports(self):
+        """只返回匹配 MTK/OPPO 指纹的可用串口 [(设备名, 描述), ...]，排除主板 COM1 等无关口。"""
         out = []
         try:
             import serial.tools.list_ports
+            from mtkclient.config.usb_ids import default_ids
             for p in sorted(serial.tools.list_ports.comports(),
                             key=lambda x: x.device):
-                out.append((p.device, p.description or p.device))
+                desc = p.description or p.device
+                low = desc.lower()
+                vid_pid_ok = (p.vid in default_ids and p.pid in default_ids[p.vid])
+                if vid_pid_ok or p.vid in (0x0E8D, 0x22D9) or "mediatek" in low or "preloader" in low:
+                    out.append((p.device, desc))
         except Exception as e:
-            self.append_log("[端口] 枚举失败: %s\n" % e)
+            self.append_log("[端口] 探测失败: %s\n" % e)
         return out
 
+    def _on_mode_changed(self):
+        self._connected_port = ""
+        self.refresh_ports()
+
     def refresh_ports(self):
-        """按连接模式填充端口下拉。
-
-        usb（WinUSB，默认）：不使用 COM，走 mtkclient 的 libusb 自动握手，
-                              不受 COM 口号漂移影响，对 0.3s 握手窗口最稳。
-        com（COM 串口，可选）：列出当前 COM 口（由端口监听定时器保持最新）。
-        """
+        """更新只读“可用端口”显示，不向引擎写死任何端口。"""
         mode = self.cmb_mode.currentData() if hasattr(self, "cmb_mode") else "usb"
-        usb_lbl = self._usb_label
-        ports = self._ports_now()
-        names = [d for d, _x in ports]
-
-        self.cmb_port.blockSignals(True)
-        self.cmb_port.clear()
-
+        if self._connected_port:
+            self.txt_port.setText("已获取：%s" % self._connected_port)
+            return
         if mode == "usb":
-            # WinUSB（默认）：不使用 COM，走 libusb 自动握手
-            self.cmb_port.addItem(usb_lbl + "（不使用 COM）", userData="")
-            self.cmb_port.blockSignals(False)
-            self.append_log("[端口] %s 模式（默认），不使用 COM\n" % usb_lbl)
+            self.txt_port.setText("自动识别（%s，无需指定端口）" % self._usb_label)
             return
-
-        # COM 模式：列出当前 COM 口（默认选 MediaTek/Preloader 口，若有）
-        if not names:
-            self.cmb_port.addItem("未检测到 COM 口", userData="")
-            self.cmb_port.blockSignals(False)
-            self.append_log("[端口] COM 模式，但未检测到 COM 口\n")
-            return
-
-        for dev, desc in ports:
-            self.cmb_port.addItem("%s  %s" % (dev, desc), userData=dev)
-
-        # 自动选 MediaTek/Preloader 口（免驱动串口）
-        pick = ""
-        for dev, desc in ports:
-            low = desc.lower()
-            if "mediatek" in low or "preloader" in low:
-                pick = dev
-                break
-        if pick:
-            idx = self.cmb_port.findData(pick)
-            if idx >= 0:
-                self.cmb_port.setCurrentIndex(idx)
-            self.append_log("[端口] 检测到 MediaTek/Preloader 口：%s\n" % pick)
+        ports = self._detect_mtk_ports()
+        if ports:
+            dev, desc = ports[0]
+            self.txt_port.setText("可用：%s  %s" % (dev, desc))
         else:
-            self.cmb_port.setCurrentIndex(0)
-            self.append_log("[端口] 未发现 MediaTek 口，使用第一个 COM 口：%s\n"
-                            % names[0])
-
-        self.cmb_port.blockSignals(False)
-        self.append_log("[端口] 已刷新，共 %d 项（模式：%s）\n"
-                        % (self.cmb_port.count(), self.cmb_mode.currentText()))
+            self.txt_port.setText("自动探测中（未发现 MTK 可用 COM 口）")
 
     def _setup_port_monitor(self):
-        """端口监听定时器：周期枚举 COM 口，保持下拉最新。
-
-        仅在 COM 模式下自动跟进口号变化（口号漂移时更新选中项）；
-        WinUSB（默认）模式不使用 COM，定时器只刷新列表不影响连接。
-        """
+        """周期扫描当前可用的 MTK 串口，仅用于界面只读状态提示。"""
         self._port_timer = QTimer(self)
-        self._port_timer.setInterval(1000)   # 1s 轮询，跟上 COM 口出现/消失
+        self._port_timer.setInterval(1000)
         self._port_timer.timeout.connect(self._port_monitor_tick)
         self._port_timer.start()
-        # watch 定时器：点连接后 200ms 快速盯新 COM 口，一出现立即自动连接
-        # （preloader 握手窗口极短，靠这个高频监听抓住，而非 1s 轮询）
-        self.watch_timer = QTimer(self)
-        self.watch_timer.setInterval(200)
-        self.watch_timer.timeout.connect(self._watch_tick)
 
     def _port_monitor_tick(self):
-        """定时器回调：COM 模式下检测新口并自动更新选中项。"""
-        if self.busy:
+        if self.busy or self._connected_port:
             return
         mode = self.cmb_mode.currentData() if hasattr(self, "cmb_mode") else "usb"
         if mode != "com":
-            return   # WinUSB 模式不用 COM，无需跟进
-        ports = self._ports_now()
+            return
+        ports = self._detect_mtk_ports()
         names = [d for d, _x in ports]
         if getattr(self, "_last_port_names", None) == names:
-            return   # 端口没变
-        old = self.cmb_port.currentData() or ""
+            return
         self._last_port_names = names
-        # 口号变化：重新填充，并优先保住/切到 MediaTek 口
         self.refresh_ports()
-        if names and (not old or old not in names):
-            for dev, desc in ports:
-                low = desc.lower()
-                if "mediatek" in low or "preloader" in low:
-                    self.append_log("[端口] 检测到 MediaTek 口：%s\n" % dev)
-                    break
-        else:
-            # 仅 COM：默认选第一个
-            if names:
-                self.cmb_port.setCurrentIndex(0)
-
-        self.cmb_port.blockSignals(False)
-        self.append_log("[端口] 已刷新，共 %d 项（模式：%s）\n"
-                        % (self.cmb_port.count(),
-                           self.cmb_mode.currentText()
-                           if hasattr(self, "cmb_mode") else "auto"))
+        if ports:
+            self.append_log("[端口] 自动发现可用 MTK 口：%s（%s）\n" % ports[0])
 
     def _effective_port(self):
-        """按连接模式算出实际传给 mtkclient 的端口。
-
-        返回 "" 表示不传 --serialport（走 USB/libusb 自动握手）；
-        返回 "COMx" 表示走串口握手。
-        """
+        """按连接模式决定是否传 --serialport（不指定具体口号，COM 固定走 DETECT）。"""
         mode = self.cmb_mode.currentData() if hasattr(self, "cmb_mode") else "usb"
-        port = self.cmb_port.currentData() or ""
         if mode == "usb":
-            return ""          # WinUSB（默认）：不用 COM
-        return port            # COM：用选中的 COM 口
+            return ""
+        return "DETECT"
 
     def _set_da(self, path, log=False):
         self.da_loader = path or ""
@@ -702,63 +641,16 @@ class MainWindow(FluentWindow):
         if st is AppState.WORKING:
             self.abort()
             return
+        self._connected_port = ""
         mode = self.cmb_mode.currentData() if hasattr(self, "cmb_mode") else "usb"
         if mode == "usb":
-            # WinUSB（默认）：mtkclient 内部 wait_for_device 会自己轮询等设备
-            # （最长 600s），无需 GUI 层 watch，直接连接即可。
+            self.txt_port.setText("正在自动探测 %s 设备…" % self._usb_label)
             self.run_command(["printgpt"], kind="connect", label="读取分区表")
             return
-        # COM 模式：preloader 握手窗口极短（~0.3s），若等到新口出现再冷启动 Python
-        # 子进程必然错过窗口。若已检测到 MediaTek/Preloader 口则直连该口；
-        # 否则立即预启动 server（--serialport DETECT）在进程内 15ms 高频轮询等插线。
-        port = self._effective_port()
-        port_desc = (self.cmb_port.currentText() if hasattr(self, "cmb_port") else "").lower()
-        if port and ("mediatek" in port_desc or "preloader" in port_desc):
-            self.append_log("[端口] COM 模式直连已发现的 MediaTek 口：%s\n" % port)
-            self.run_command(["printgpt"], kind="connect", label="读取分区表", port_override=port)
-            return
-        self.append_log("[端口] COM 模式：已预启动高速握手会话（DETECT），请立即插线进入 Preloader/BROM…\n")
-        self.run_command(["printgpt"], kind="connect", label="等待 Preloader COM 口…", port_override="DETECT")
-
-    def _start_watch(self):
-        """记录端口基线并启动 200ms 监听；新 COM 口（优先 MediaTek）出现即连。"""
-        self._watch_base = {d for d, _x in self._ports_now()}
-        self._watch_deadline = time.time() + self.WATCH_TIMEOUT_S
-        self.lbl_op.setText("等待设备：请插上手机进 Preloader 模式…")
-        self.append_log("[端口] 监听新 COM 口中（%d 分钟内插线进 Preloader 即自动连接）\n"
-                        % (self.WATCH_TIMEOUT_S // 60))
-        self.sm.state = AppState.WORKING
-        self.btn_connect.setText("停止")
-        self.watch_timer.start()
-
-    def _watch_tick(self):
-        if time.time() > self._watch_deadline:
-            self.watch_timer.stop()
-            self.sm.state = AppState.IDLE
-            self.btn_connect.setText("读取分区表")
-            self.append_log("[端口] %d 分钟内未检测到新 COM 口；"
-                            "请确认设备管理器出现 Preloader COM 口\n"
-                            % (self.WATCH_TIMEOUT_S // 60))
-            return
-        ports = self._ports_now()
-        new = [d for d, _x in ports if d not in self._watch_base]
-        if not new:
-            return
-        # 新口里优先 MediaTek/Preloader，其次第一个新口
-        pick = new[0]
-        for d, desc in ports:
-            if d in new and ("mediatek" in desc.lower()
-                             or "preloader" in desc.lower()):
-                pick = d
-                break
-        self.watch_timer.stop()
-        self.append_log("[端口] 发现新 COM 口，立即连接：%s\n" % pick)
-        self._start_connect(pick)
-
-    def _start_connect(self, port):
-        """用监听到的 COM 口发起连接（读分区表）。port_override 确保用检测到的口。"""
-        self.run_command(["printgpt"], kind="connect", label="读取分区表",
-                         port_override=port)
+        # COM 模式：不指定具体端口，始终用 DETECT 预启动并在 15ms 高频轮询中自动抢抓
+        self.txt_port.setText("正在自动探测可用 MTK COM 口…")
+        self.append_log("[端口] COM 模式：已启动全自动端口探测（DETECT），请插线进入 Preloader/BROM…\n")
+        self.run_command(["printgpt"], kind="connect", label="自动识别端口并读取分区表", port_override="DETECT")
 
     def abort(self):
         """停止当前操作。命令全走持久 server 会话，这里必须停掉 server 子进程。
@@ -782,11 +674,6 @@ class MainWindow(FluentWindow):
         self._seq = None          # 清空待执行序列，避免停止后继续跑下一步
         self._seq_done = None
         self._srv_cb = None       # 丢弃挂起的回调
-        # 若在 COM 监听阶段，先停掉监听定时器
-        if getattr(self, "watch_timer", None) is not None \
-                and self.watch_timer.isActive():
-            self.watch_timer.stop()
-            self.append_log("[端口] 已停止监听\n")
         # 停掉持久 server 会话（现代码全部走它）
         srv = getattr(self, "_srv_session", None)
         if srv is not None and srv.isRunning():
@@ -801,6 +688,8 @@ class MainWindow(FluentWindow):
                 pass
         # 复位忙碌状态与 UI（server 被杀不会走正常 done 收尾）
         self.busy = False
+        self._connected_port = ""
+        self.refresh_ports()
         self.sm.state = AppState.IDLE
         self.lbl_op.setText("已中止")
         self.append_log("[中止] 已停止当前任务\n")
@@ -984,8 +873,13 @@ class MainWindow(FluentWindow):
 
     def on_device(self, ev):
         key = ev["field"]
+        val = str(ev["value"])
+        if key == "port":
+            self._connected_port = val
+            if hasattr(self, "txt_port"):
+                self.txt_port.setText("已获取：%s" % val)
         if key in self.kv:
-            self.kv[key].setText(str(ev["value"]))   # kv 存的是值列 QTableWidgetItem
+            self.kv[key].setText(val)   # kv 存的是值列 QTableWidgetItem
 
     def on_done(self, rc, timed_out, cb=None):
         self.busy = False
@@ -1014,6 +908,8 @@ class MainWindow(FluentWindow):
             reason = "超时" if timed_out else ("退出码 %s" % rc)
             self.append_log("[失败] %s\n" % reason)
             self.lbl_op.setText("失败：%s" % reason)
+            if not self._connected_port:
+                self.refresh_ports()
         # 无论成败，操作结束即回到空闲（不维护持久连接状态）
         self.sm.state = AppState.IDLE
         # 回填分区表（若本次解析到 GPT）

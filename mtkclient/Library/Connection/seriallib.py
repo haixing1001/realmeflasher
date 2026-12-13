@@ -65,6 +65,7 @@ class SerialClass(DeviceClass):
         self.device._reset_input_buffer = _reset_input_buffer_org
         self.connected = self.device.is_open
         if self.connected:
+            self.info(f"Serial port ready: {self.portname}")
             return True
         return False
 
