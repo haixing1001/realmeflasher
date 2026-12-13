@@ -110,11 +110,18 @@ class DAXML(metaclass=LogBase):
         self.xmlft = XmlFlashExt(self.mtk, self, loglevel)
 
     def xread(self) -> Tuple[int,int]:
+        is_serial = getattr(self.mtk.port.cdc, "is_serial", False)
         while True:
-            hdr = self.usbread()
-            if len(hdr) not in [12,16]:
-                self.error("xread: Wrong length")
-                return -1, -1
+            if is_serial:
+                hdr = self.usbread(12, maxtimeout=5000)
+                if len(hdr) != 12:
+                    self.error("xread: Wrong length")
+                    return -1, -1
+            else:
+                hdr = self.usbread()
+                if len(hdr) not in [12,16]:
+                    self.error("xread: Wrong length")
+                    return -1, -1
             magic = int.from_bytes(hdr[:4],'little')
             if magic != 0xFEEEEEEF:
                 self.error("xread: Wrong magic")
@@ -122,9 +129,16 @@ class DAXML(metaclass=LogBase):
             datatype = int.from_bytes(hdr[4:8],'little')
             length = int.from_bytes(hdr[8:0xC],'little')
             if datatype == DataType.DT_MESSAGE:
-                priority = int.from_bytes(hdr[0xC:0x10],'little')
+                if is_serial:
+                    prio_hdr = self.usbread(4, maxtimeout=5000)
+                    if len(prio_hdr) != 4:
+                        self.error("xread: Wrong length")
+                        return -1, -1
+                    priority = int.from_bytes(prio_hdr, 'little')
+                else:
+                    priority = int.from_bytes(hdr[0xC:0x10],'little')
                 length -= 4
-                data = self.usbread(length)
+                data = self.usbread(length, maxtimeout=5000) if is_serial else self.usbread(length)
                 try:
                     msg = data.rstrip(b"\x00").decode('utf-8', errors='replace')
                     self.config.uartlog.append(msg)
@@ -222,7 +236,10 @@ class DAXML(metaclass=LogBase):
     def get_response(self, raw: bool = False):
         datatype, length = self.xread()
         if datatype == DataType.DT_PROTOCOL_FLOW:
-            data = self.usbread(length)
+            if getattr(self.mtk.port.cdc, "is_serial", False):
+                data = self.usbread(length, maxtimeout=5000)
+            else:
+                data = self.usbread(length)
             if raw:
                 return data
             try:
@@ -238,7 +255,12 @@ class DAXML(metaclass=LogBase):
         data = bytearray()
         bytestoread = length
         while bytestoread > 0:
-            tmp = self.usbread(bytestoread, w_max_packet_size=bytestoread)
+            if getattr(self.mtk.port.cdc, "is_serial", False):
+                tmp = self.usbread(bytestoread, maxtimeout=5000, w_max_packet_size=bytestoread)
+            else:
+                tmp = self.usbread(bytestoread, w_max_packet_size=bytestoread)
+            if not tmp:
+                break
             data.extend(tmp)
             bytestoread -= len(tmp)
         if len(data) == length:

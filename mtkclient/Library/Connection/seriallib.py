@@ -260,6 +260,8 @@ class SerialClass(DeviceClass):
                         time.sleep(0.005)
                         continue
                     break
+                if retry_empty_reads:
+                    read_deadline = time.monotonic() + max(timeout, 0.25)
                 if len(val) > bytestoread:
                     self.warning("Buffer overflow")
                     q.put(val[bytestoread:])
