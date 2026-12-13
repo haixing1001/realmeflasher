@@ -102,12 +102,12 @@ class MainWindow(FluentWindow):
 
     # ---------------- 启动时自动探测 DA / Auth
     def _autodetect_resources(self):
-        """启动时自动填好 DA 和 Auth，省去每次手选。
-
-        mt6991 等机型握手必须带 --auth + --loader（官方 CLI 正常正是因为它带了），
-        这两个文件 mtkclient 自带在 mtkclient/Loader/ 下，直接探测填入。
-        用户仍可点按钮手动换，或通过"机型预设"一键切换 OPPO MT6989（天玑 9300）。
-        """
+        """启动时默认应用 OPPO 9300_2 预设（自动填入 DA、切至 COM 自动探测并清空 Auth）。"""
+        preset_id = self.cmb_preset.currentData() if hasattr(self, "cmb_preset") else ""
+        preset = config.resolve_preset(preset_id)
+        if preset and preset["da"]:
+            self._on_preset_changed()
+            return
         da = config.autodetect_da()
         if da:
             self._set_da(da, log=True)

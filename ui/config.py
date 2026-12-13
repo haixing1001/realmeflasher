@@ -88,37 +88,13 @@ def autodetect_auth():
     return _find_one(["OPLUS_mt6991.auth", ".auth"])
 
 
-# 机型连接预设：(id, 显示名称, DA 文件名, Auth 文件名, 连接模式 usb/com, 跳过 ME_ID)
+# 机型连接预设：仅保留 OPPO 9300_2（MT6989 Preloader COM · 自动探测端口）
 CONNECTION_PRESETS = (
     {
-        "id": "oplus_mt6991",
-        "label": "OPLUS MT6991 / 天玑 9400（默认 WinUSB）",
-        "da": "OPLUS_DA_mt6991.bin",
-        "auth": "OPLUS_mt6991.auth",
-        "mode": "usb",
-        "skip_meid": True,
-    },
-    {
-        "id": "oppo_mt6989_pl_2023",
-        "label": "OPPO MT6989 / 天玑 9300（Preloader COM · 2023 DA / 支持 HeapBait）",
-        "da": "OPPO_MT6989_DA_2023.bin",
-        "auth": "",
-        "mode": "com",
-        "skip_meid": True,
-    },
-    {
-        "id": "oppo_mt6989_pl_2025",
-        "label": "OPPO MT6989 / 天玑 9300（Preloader COM · 2025 新版 DA）",
+        "id": "oppo_mt6989_2",
+        "label": "OPPO 9300_2（MT6989 · Preloader COM）",
         "da": "OPPO_MT6989_DA_2025.bin",
         "auth": "",
-        "mode": "com",
-        "skip_meid": True,
-    },
-    {
-        "id": "oppo_mt6989_brom",
-        "label": "OPPO MT6989 / 天玑 9300（BROM COM · 2023 DA + Auth）",
-        "da": "OPPO_MT6989_DA_2023.bin",
-        "auth": "OPPO_MT6989_BROM.auth",
         "mode": "com",
         "skip_meid": True,
     },

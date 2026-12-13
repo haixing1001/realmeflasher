@@ -42,8 +42,8 @@ jobs:
           if (!(Test-Path "dist\MTKFlasher\MTKFlasher.exe")) {
             throw "MTKFlasher.exe was not generated"
           }
-          if (!(Test-Path "dist\MTKFlasher\_internal\mtkclient\Loader\OPPO_MT6989_DA_2023.bin")) {
-            throw "OPPO_MT6989_DA_2023.bin missing from bundle"
+          if (!(Test-Path "dist\MTKFlasher\_internal\mtkclient\Loader\OPPO_MT6989_DA_2025.bin")) {
+            throw "OPPO_MT6989_DA_2025.bin missing from bundle"
           }
           Compress-Archive -Path "dist\MTKFlasher\*" -DestinationPath "MTKFlasher-Windows-x64.zip" -Force
 

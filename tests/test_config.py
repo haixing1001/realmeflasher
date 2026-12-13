@@ -121,25 +121,15 @@ def test_autodetect_auth_none_returns_empty(loader_dir):
     assert config.autodetect_auth() == ""
 
 
-def test_resolve_preset_oppo_mt6989_preloader_clears_auth(loader_dir):
-    (loader_dir / "OPPO_MT6989_DA_2023.bin").write_bytes(b"da")
-    (loader_dir / "OPPO_MT6989_BROM.auth").write_bytes(b"auth")
-    p = config.resolve_preset("oppo_mt6989_pl_2023")
+def test_connection_presets_only_oppo_9300_2(loader_dir):
+    (loader_dir / "OPPO_MT6989_DA_2025.bin").write_bytes(b"da")
+    assert [item["id"] for item in config.CONNECTION_PRESETS] == ["oppo_mt6989_2"]
+    p = config.resolve_preset("oppo_mt6989_2")
     assert p is not None
-    assert p["da"].endswith("OPPO_MT6989_DA_2023.bin")
+    assert p["da"].endswith("OPPO_MT6989_DA_2025.bin")
     assert p["auth"] == ""
     assert p["mode"] == "com"
     assert p["skip_meid"] is True
-
-
-def test_resolve_preset_oppo_mt6989_brom_includes_auth(loader_dir):
-    (loader_dir / "OPPO_MT6989_DA_2023.bin").write_bytes(b"da")
-    (loader_dir / "OPPO_MT6989_BROM.auth").write_bytes(b"auth")
-    p = config.resolve_preset("oppo_mt6989_brom")
-    assert p is not None
-    assert p["da"].endswith("OPPO_MT6989_DA_2023.bin")
-    assert p["auth"].endswith("OPPO_MT6989_BROM.auth")
-    assert p["mode"] == "com"
 
 
 def test_resolve_preset_unknown_returns_none():
