@@ -697,7 +697,9 @@ class DAXML(metaclass=LogBase):
                                     rsakey = key
                         if rsakey is None:
                             try:
-                                from sla_overflow import run_overflow as _sla_overflow
+                                from mtkclient.Library.DA.xmlflash.sla_overflow import (
+                                    run_overflow as _sla_overflow,
+                                )
                                 _sla_overflow(self)
                             except Exception as _e:
                                 self.error(f"SLA overflow patch failed: {_e}")
