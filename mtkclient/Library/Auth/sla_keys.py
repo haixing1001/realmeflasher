@@ -17,7 +17,9 @@ class SlaKey:
         self.d = d
         self.n = n
         self.e = e
-        if isinstance(d, int):
+        if d is None:
+            d_da = None
+        elif isinstance(d, int):
             d_da = d
         else:
             d_da = bytes_to_long(bytes.fromhex(self.d))
@@ -33,7 +35,10 @@ class SlaKey:
             e_da = e
         else:
             e_da = bytes_to_long(bytes.fromhex(self.e))
-        self.key = RSA.construct((n_da, d_da, e_da))
+        if d_da is None:
+            self.key = RSA.construct((n_da, e_da))
+        else:
+            self.key = RSA.construct((n_da, d_da, e_da))
 
 
 da_sla_keys = [
@@ -416,3 +421,17 @@ brom_sla_keys = [
 if __name__ == "__main__":
     n = da_sla_keys
     print(n)
+
+
+# OPPO MT6989 (Dimensity 9300) —— 追加于 realmeflasher SLA 修复
+# 模数取自 DA2 偏移 0x56A6B（VA 0x40056A6B），即 oplus_security_verify_sec_policy
+# 里 "Set public key" 的 0x100 字节参数；e 为常规 65537。
+# 只有模数没有私钥：SLA 应答是 OAEP 加密 DA 下发的 rnd，用公钥即可生成。
+da_sla_keys.append(SlaKey(
+    vendor="OPPO",
+    da_codes=[],
+    name="MT6989",
+    d=None,
+    n="a8c9ea84adf5aa72b5f283c2229cfc1aed66371ba6e09f155ad6779e107698a940d1de63d09b5f2cb2a03cf68d1ff422daa111091d7f13f447285607dbf44ceca4ffd686cf68e96ba1e9ca5207b59acaff3238ddaf2e4b1eeea1e81e62f539efeddacd1382688c8dd3d0f16c0f47c10e04dd0c52f6cdcb87c0953b1bf13f38932fe76beed51c5d72ec29f846d49b22b7481b63d7e66c829e4682d1abf730691dadb4c161ee94e3eb8f693f2f32227c4be100b3663328770a0b0a41a784b49b8e7deacab8facdc3fc73f98ea65e22ade672030f453664cd21bec6d8e8226509ea0b18eabdaf0c4802779ce5a4aef5d4d1ea8f38abbbb43a62f004f0b29e848307",
+    e="010001",
+))
