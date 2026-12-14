@@ -176,6 +176,13 @@ def _setup_native_dialog_platformtheme():
 
 
 def main():
+    # Windows 无控制台打包态 / cp1252 环境下重定向输出中文时避免 UnicodeEncodeError
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     # 冻结运行时，worker 以 `MTKFlasher.exe --mtk <args>` 重启自身来跑引擎子进程。
     # 必须最先分流（否则会又起一个 GUI）：剥掉 --mtk，把余下参数交给 vendored mtk 引擎。
     if len(sys.argv) > 1 and sys.argv[1] == "--mtk":
