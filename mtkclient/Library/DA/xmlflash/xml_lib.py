@@ -724,12 +724,15 @@ class DAXML(metaclass=LogBase):
                                     self.error("No valid SLA key found and dummy SLA was rejected.")
                                     return False
                         else:
+                            self._sla_drain()
                             self.info("SLA: 先补传 allinone（本 DA 的 GET-DEV-FW-INFO 依赖该状态）")
                             try:
                                 self.handle_allinone_signature(display=False)
                             except Exception:
                                 import traceback as _tb
                                 self.error("SLA: allinone 预传失败:\n" + _tb.format_exc())
+                            else:
+                                self._sla_drain()
                             self.dev_info = self.get_dev_info()
                             _rnd = None
                             if isinstance(self.dev_info, dict):
@@ -966,6 +969,28 @@ class DAXML(metaclass=LogBase):
                 module_globals[name] = make(fn)
                 hooked.append(name)
         self.info("SLA diag: traceback 钩子已挂 -> %s" % (", ".join(hooked) or "无"))
+
+    def _sla_drain(self, seconds: float = 0.3, limit: int = 64) -> int:
+        """把输入缓冲里残留的帧读空，让下一次 XML 交换从干净状态开始。
+
+        现象：allinone / auth 之后常跟一句 `xread: Wrong length`，紧接着
+        get_dev_info 的交换拿不到 OK（返回空 dict）。这是上一轮应答的尾巴
+        留在缓冲里被当成新帧头读了。这里读到静默或报错就停，不抛异常。
+        """
+        import time as _t
+
+        count = 0
+        deadline = _t.monotonic() + seconds
+        while _t.monotonic() < deadline and count < limit:
+            try:
+                if not self.get_response():
+                    break
+            except Exception:
+                break
+            count += 1
+        if count:
+            self.info("SLA: 前置排空 %d 帧" % count)
+        return count
 
     def _sla_overflow_try(self) -> bool:
         """把 dummy auth 的载荷换成 OPLUS DA 的 diag-mode 认证块（不改控制流）。
