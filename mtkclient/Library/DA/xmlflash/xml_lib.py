@@ -724,6 +724,12 @@ class DAXML(metaclass=LogBase):
                                     self.error("No valid SLA key found and dummy SLA was rejected.")
                                     return False
                         else:
+                            self.info("SLA: 先补传 allinone（本 DA 的 GET-DEV-FW-INFO 依赖该状态）")
+                            try:
+                                self.handle_allinone_signature(display=False)
+                            except Exception:
+                                import traceback as _tb
+                                self.error("SLA: allinone 预传失败:\n" + _tb.format_exc())
                             self.dev_info = self.get_dev_info()
                             sla_signature = generate_da_sla_signature(data=self.dev_info["rnd"], key=rsakey.key)
                             if not self.handle_sla(data=sla_signature):
