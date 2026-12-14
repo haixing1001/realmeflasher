@@ -731,7 +731,19 @@ class DAXML(metaclass=LogBase):
                                 import traceback as _tb
                                 self.error("SLA: allinone 预传失败:\n" + _tb.format_exc())
                             self.dev_info = self.get_dev_info()
-                            sla_signature = generate_da_sla_signature(data=self.dev_info["rnd"], key=rsakey.key)
+                            _rnd = None
+                            if isinstance(self.dev_info, dict):
+                                _rnd = self.dev_info.get("rnd")
+                            if _rnd:
+                                self.info("SLA: 取到 rnd（%d 字节），生成 OAEP 应答" % len(_rnd))
+                                sla_signature = generate_da_sla_signature(data=_rnd, key=rsakey.key)
+                            else:
+                                self.error("SLA: get_dev_info 未给出 rnd（返回 %r），回落 diag-mode 块"
+                                           % (self.dev_info,))
+                                _b = bytearray(0x702)
+                                _b[0x700] = 0x19
+                                _b[0x701] = 0x1D
+                                sla_signature = bytes(_b)
                             if not self.handle_sla(data=sla_signature):
                                 print("SLA Key wasn't accepted.")
                                 return False
