@@ -130,9 +130,9 @@ jobs:
           }
           $env:PYTHONUTF8 = "1"
           $env:PYTHONIOENCODING = "utf-8"
-          & "dist\MTKFlasher\MTKFlasher.exe" --selftest
-          if ($LASTEXITCODE -ne 0) {
-            throw "Frozen MTKFlasher.exe --selftest failed"
+          $p = Start-Process -FilePath "dist\MTKFlasher\MTKFlasher.exe" -ArgumentList "--selftest" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) {
+            throw "Frozen MTKFlasher.exe --selftest failed with exit code $($p.ExitCode)"
           }
 
           $env:PKG_TAG = "${{ steps.meta.outputs.tag }}"
