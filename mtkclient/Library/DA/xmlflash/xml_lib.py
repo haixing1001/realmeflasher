@@ -886,91 +886,62 @@ class DAXML(metaclass=LogBase):
         return True
 
     def _sla_overflow_try(self) -> bool:
-        """DA-SLA 认证：走 OPLUS DA 里的 diag-mode 后门（不验签直接放行）。
+        """把 dummy auth 的载荷换成 OPLUS DA 的 diag-mode 认证块（不改控制流）。
 
-        反编译依据（DA2，load=0x40000000）
-        ----------------------------------
-        0x40008C80  CMD:SECURITY-SET-FLASH-POLICY 处理器
-          └ 0x400149CC  包装：把上传块拷进 2MB 缓冲、清零尾部
-               └ 0x4001642C  oplus_security_verify_sec_policy
+        依据（DA2, load=0x40000000，Ghidra 反编译）
+        ------------------------------------------
+        0x40008C80  CMD:SECURITY-SET-FLASH-POLICY 处理器，入口先查状态位：
 
-        FUN_4001642c 开头：
+            iVar2 = _DAT_40090cd4;
+            if (iVar2 == 1) { ...正常处理... }
+            else { iVar2 = -0x3ffeffff; }        // 线上即 0xc0010001
 
-            memcpy(&DAT_40090e00, buf + 0x700, 5);      // 取 buf[0x700..0x704]
+        所以这条命令**必须排在 SET-ALLINONE-SIGNATURE 与 GET-DEV-FW-INFO 之后**。
+        提前调用会拿到 0xc0010001（已实测）。
 
-            if (DAT_40090e01 == 0x1c) { ... }                    // "this is read back mode"
+        0x400149CC → 0x4001642C  oplus_security_verify_sec_policy：
+
+            memcpy(&DAT_40090e00, buf + 0x700, 5);
+            if (DAT_40090e01 == 0x1c) { ...read back mode... }
             else if (DAT_40090e01 == 0x1d) {
                 log("[OPLUS] this is diag mode , %d");
-                status = 5;
-                return 0;                              // ← 直接成功，跳过签名校验
+                return 0;                        // diag 模式：跳过验签，直接通过
             }
-            ... 之后才 Set public key + 验签
+            ... 之后才 Set public key(0x40056A6B) + 验签
 
-        即 buf[0x701] == 0x1D 时 DA 认为是 diag 模式并放行。
-        mtkclient 原来送 b"\x00" * 0x100，长度只有 0x100，2MB 缓冲其余清零，
-        于是 buf[0x701] == 0 掉进签名校验 → 0xE0000010。这就是根因。
+        即上传块 buf[0x701] == 0x1D 时 DA 直接放行。
+        mtkclient 原来送 b"\x00"*0x100，缓冲其余清零，buf[0x701]==0 → 掉进验签 → 0xE0000010。
 
-        本方法构造 0x702 字节的块：buf[0x700]=0x19（Dev Mode 标记）、
-        buf[0x701]=0x1D（diag 模式），走 DA 自己的 handle_sla 上传。
-
-        成功后把 self.handle_sla 换成恒 True：
-        原流程紧接着还会再调一次 handle_sla(dummy)，这样它自然通过，
-        reinit / check_lifecycle / 扩展补丁等后续步骤全部照旧执行。
+        做法：**返回 False，不改原流程**，只把 self.handle_sla 包一层：
+        原流程在 allinone + get_dev_info 之后用 b"\x00"*0x100 调它时，
+        替换成 0x702 字节、buf[0x700]=0x19、buf[0x701]=0x1D 的块。
+        顺序保持原样，DA 的状态门自然满足。
         """
-        import struct as _struct
-
-        # ---- 1. 只读诊断：SET-FLASH-POLICY 的描述符 ----
-        result = None
-        try:
-            spec = self.cmd.cmd_security_set_flash_policy(
-                host_offset=0x8000000, length=0x100
-            )
-            result = self.send_command(spec)
-        except Exception as exc:
-            self.error("SLA diag: SET-FLASH-POLICY failed: %s" % exc)
-        if result is not None and hasattr(result, "packet_length"):
-            self.info(
-                "SLA diag: DA source_file=%r packet_length=0x%X"
-                % (str(getattr(result, "source_file", "") or ""),
-                   int(getattr(result, "packet_length", 0) or 0))
-            )
-
-        # ---- 2. OPLUS diag-mode 后门 ----
         blob = bytearray(0x702)
         blob[0x700] = 0x19          # Dev Mode 标记
-        blob[0x701] = 0x1D          # diag mode → oplus_security_verify_sec_policy 直接 return 0
+        blob[0x701] = 0x1D          # diag mode → 跳过验签
+        blob = bytes(blob)
+
+        original = self.handle_sla
+        fired = {"done": False}
+
+        def patched(data=None, **kwargs):
+            if fired["done"]:
+                return original(data=data, **kwargs)
+            fired["done"] = True
+            self.info(
+                "SLA: 用 diag-mode 认证块替换 dummy（0x%X 字节，buf[0x700]=0x19 "
+                "buf[0x701]=0x1D）" % len(blob)
+            )
+            ok = original(data=blob, **kwargs)
+            self.info("SLA: handle_sla -> %s" % ok)
+            return ok
+
+        self.handle_sla = patched
         self.info(
-            "SLA: 发送 0x%X 字节认证块，buf[0x700]=0x%02X buf[0x701]=0x%02X（diag mode）"
-            % (len(blob), blob[0x700], blob[0x701])
+            "SLA: 已挂上 diag-mode 载荷替换；等 allinone + dev_info 之后的 handle_sla 生效"
         )
-        try:
-            accepted = self.handle_sla(data=bytes(blob))
-        except Exception as exc:
-            self.error("SLA: handle_sla 异常: %s" % exc)
-            accepted = False
-
-        if accepted:
-            self.info("SLA: DA 接受了 diag-mode 认证块，下载授权已通过")
-            # 原流程随后还会调 handle_sla(b"\x00"*0x100)，让它直接通过
-            self.handle_sla = lambda *a, **k: True
-            return True
-
-        self.error("SLA: DA 拒绝了 diag-mode 认证块")
-        # ---- 3. 兜底：读回属性看状态 ----
-        state = "unknown"
-        try:
-            data = self.get_sys_property(key="DA.SLA", length=0x200000)
-            if data:
-                text = data.decode("utf-8", "replace") if isinstance(
-                    data, (bytes, bytearray)) else str(data)
-                if "DISABLED" in text:
-                    state = "DISABLED"
-                elif "ENABLED" in text:
-                    state = "ENABLED"
-        except Exception as exc:
-            self.error("SLA diag: 读属性失败: %s" % exc)
-        self.info("SLA diag: DA.SLA -> %s" % state)
-        return state == "DISABLED"
+        return False
 
     def check_sla(self):
         """
