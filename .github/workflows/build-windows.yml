@@ -49,20 +49,23 @@ jobs:
           import hashlib, json, os, pathlib
 
           h = hashlib.sha256()
-          for rel in ("pyproject.toml", "uv.lock", "MTKFlasher.spec"):
+          for rel in (
+              "pyproject.toml",
+              "uv.lock",
+              "MTKFlasher.spec",
+              "mtkclient/Loader/OPPO_MT6989_DA_2025.bin",
+          ):
               if os.path.isfile(rel):
                   h.update(rel.encode("utf-8"))
                   h.update(b"\0")
                   h.update(pathlib.Path(rel).read_bytes())
 
           for root_rel in (
-              "mtkclient/Loader",
               "mtkclient/payloads",
               "mtkclient/Windows",
               "mtkclient/Library/Filesystem/bin",
               "mtkclient/Setup",
               "oplus_super_packer/partition_tools",
-              "oplus_super_packer/partition_tools_linux",
           ):
               if not os.path.isdir(root_rel):
                   continue
@@ -118,6 +121,16 @@ jobs:
           }
           if (!(Test-Path "dist\MTKFlasher\_internal\mtkclient\Loader\OPPO_MT6989_DA_2025.bin")) {
             throw "OPPO_MT6989_DA_2025.bin missing from bundle"
+          }
+          if (Test-Path "dist\MTKFlasher\_internal\oplus_super_packer\partition_tools_linux") {
+            throw "partition_tools_linux should not be bundled on Windows"
+          }
+          if (Test-Path "dist\MTKFlasher\_internal\mtkclient\Loader\MTK_DA_V5.bin") {
+            throw "Unused MTK_DA_V5.bin should not be bundled"
+          }
+          & "dist\MTKFlasher\MTKFlasher.exe" --selftest
+          if ($LASTEXITCODE -ne 0) {
+            throw "Frozen MTKFlasher.exe --selftest failed"
           }
 
           $env:PKG_TAG = "${{ steps.meta.outputs.tag }}"

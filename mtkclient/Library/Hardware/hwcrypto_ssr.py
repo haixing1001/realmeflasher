@@ -12,18 +12,21 @@ from typing import Callable, Optional, Tuple
 import time
 
 try:
-    from Crypto.Util.number import long_to_bytes
+    from Cryptodome.Util.number import long_to_bytes
 except ModuleNotFoundError:
-    def long_to_bytes(value: int, blocksize: int = 0) -> bytes:
-        if value < 0:
-            raise ValueError("long_to_bytes only supports non-negative integers")
-        if value == 0:
-            raw = b"\x00"
-        else:
-            raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
-        if blocksize > 0 and len(raw) % blocksize:
-            raw = b"\x00" * (blocksize - (len(raw) % blocksize)) + raw
-        return raw
+    try:
+        from Crypto.Util.number import long_to_bytes
+    except ModuleNotFoundError:
+        def long_to_bytes(value: int, blocksize: int = 0) -> bytes:
+            if value < 0:
+                raise ValueError("long_to_bytes only supports non-negative integers")
+            if value == 0:
+                raw = b"\x00"
+            else:
+                raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+            if blocksize > 0 and len(raw) % blocksize:
+                raw = b"\x00" * (blocksize - (len(raw) % blocksize)) + raw
+            return raw
 
 from mtkclient.Library.Hardware import RegisterMap
 from mtkclient.Library.gui_utils import LogBase, logsetup

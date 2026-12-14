@@ -12,21 +12,25 @@ data/ 绝不 add-data：
     这里只打包【只读资源】。
 """
 import os
+import sys
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
 
 ROOT = os.path.abspath(".")
 
-# ---------- 只读资源：mtkclient 运行时按相对路径读取的目录 ----------
-# Loader   : DA / Auth / preloader（autodetect_da / autodetect_auth 按文件名扫描）
+# ---------- 只读资源：按 Windows 实际运行需求精确收集 ----------
+# Loader   : 仅打包 OPPO 9300_2 预设所需 DA（OPPO_MT6989_DA_2025.bin，1.28 MB），
+#            剔除 52+ MB 通用 V5/V6/旧 preloader
 # payloads : exploit / DA payload 二进制
 # Windows  : Windows 专用 DLL
-# Filesystem/bin : FUSE 挂载辅助
-# Setup    : 上游附带
+# Filesystem/bin / Setup : 上游辅助
 datas = []
+oppo_da = os.path.join(ROOT, "mtkclient", "Loader", "OPPO_MT6989_DA_2025.bin")
+if os.path.isfile(oppo_da):
+    datas.append((oppo_da, "mtkclient/Loader"))
+
 for sub in (
-    "mtkclient/Loader",
     "mtkclient/payloads",
     "mtkclient/Windows",
     "mtkclient/Library/Filesystem/bin",
@@ -36,10 +40,18 @@ for sub in (
     if os.path.isdir(src):
         datas.append((src, sub))
 
-# helper 包整体作为数据目录打包：
-#   oplus_super_packer  无 __init__.py，super_page 以「python oplus_super_packer.py」
-#                       起子进程跑，必须整目录（含 .py + partition_tools*）落盘
-datas.append((os.path.join(ROOT, "oplus_super_packer"), "oplus_super_packer"))
+# helper 包仅按目标平台收集：
+#   Windows 下排除 24.88 MB 的 partition_tools_linux/
+packer_root = os.path.join(ROOT, "oplus_super_packer")
+if os.path.isdir(packer_root):
+    for entry in os.listdir(packer_root):
+        full = os.path.join(packer_root, entry)
+        if os.path.isfile(full):
+            datas.append((full, "oplus_super_packer"))
+    tools_sub = "partition_tools" if sys.platform.startswith("win") else "partition_tools_linux"
+    tools_dir = os.path.join(packer_root, tools_sub)
+    if os.path.isdir(tools_dir):
+        datas.append((tools_dir, f"oplus_super_packer/{tools_sub}"))
 
 # payload_dumper / mtk_gpt 是被 import 的包，收它们声明的包数据（如有）
 datas += collect_data_files("payload_dumper")
@@ -72,6 +84,14 @@ a = Analysis(
     hookspath=[],
     runtime_hooks=[],
     excludes=[
+        "Crypto",
+        "pygments",
+        "setuptools",
+        "pkg_resources",
+        "unittest",
+        "tkinter",
+        "pytest",
+        "_pytest",
         "PySide6.QtWebEngineCore",
         "PySide6.QtWebEngineWidgets",
         "PySide6.QtWebEngineQuick",
@@ -92,9 +112,45 @@ a = Analysis(
         "PySide6.QtQuick3D",
         "PySide6.QtQuickControls2",
         "PySide6.QtQml",
+        "PySide6.QtTest",
+        "PySide6.QtDesigner",
+        "PySide6.QtHelp",
+        "PySide6.QtPrintSupport",
+        "PySide6.QtSql",
     ],
     cipher=block_cipher,
 )
+
+# ---------- 过滤 PySide6 插件带入的无用 C++ DLL / 多国语言包 ----------
+_DROP_BINARY_FRAGMENTS = (
+    "pyside6/opengl32sw.dll",
+    "pyside6/qt6pdf",
+    "pyside6/qt6quick",
+    "pyside6/qt6qml",
+    "pyside6/qt6virtualkeyboard",
+    "pyside6/qt6opengl",
+    "pyside6/qtopengl",
+    "pyside6/qt6shadertools",
+    "pyside6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll",
+    "pyside6/plugins/imageformats/qpdf.dll",
+    "pyside6/plugins/platforms/qdirect2d.dll",
+    "pyside6/plugins/platforms/qminimal.dll",
+    "pyside6/plugins/sqldrivers/",
+    "pyside6/plugins/tls/",
+)
+
+
+def _keep_toc_entry(entry) -> bool:
+    dest = entry[0].replace("\\", "/").lower()
+    if any(frag in dest for frag in _DROP_BINARY_FRAGMENTS):
+        return False
+    if "pyside6/translations/" in dest:
+        return dest.endswith(("_zh_cn.qm", "_en.qm"))
+    return True
+
+
+a.binaries = [item for item in a.binaries if _keep_toc_entry(item)]
+a.datas = [item for item in a.datas if _keep_toc_entry(item)]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
