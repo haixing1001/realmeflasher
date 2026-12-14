@@ -683,6 +683,7 @@ class DAXML(metaclass=LogBase):
                 self.info("Successfully booted to stage 2")
                 self.setup_hw_init()
                 self.change_usb_speed()
+                self._sla_diag_hooks()
                 res = self.check_sla()
                 if isinstance(res, bool):
                     if not res:
@@ -884,6 +885,69 @@ class DAXML(metaclass=LogBase):
                     self.error(f"Unknown storage type: {storagetype}")
                     return False
         return True
+
+    def _sla_diag_hooks(self) -> None:
+        """给关键几处挂 traceback 记录，异常时把完整栈写进日志。
+
+        起因：服务端只把异常 message（例如
+        "'<' not supported between instances of 'str' and 'int'"）上报成一句，
+        文件和行号全丢，只能靠猜。包一层之后下次就能直接定位。
+        幂等；只在 upload_da 开头调用一次。
+        """
+        import sys as _sys
+        import traceback as _tb
+
+        if getattr(self, "_sla_hooks_done", False):
+            return
+        self._sla_hooks_done = True
+
+        def _guard(owner, name):
+            orig = getattr(owner, name, None)
+            if not callable(orig):
+                return False
+
+            def guarded(*args, **kwargs):
+                try:
+                    return orig(*args, **kwargs)
+                except Exception:
+                    try:
+                        self.error(
+                            "SLA diag: %s 抛异常:\n%s" % (name, _tb.format_exc())
+                        )
+                    except Exception:
+                        pass
+                    raise
+
+            setattr(owner, name, guarded)
+            return True
+
+        hooked = []
+        for name in ("check_sla", "get_dev_info", "handle_sla",
+                     "handle_allinone_signature"):
+            if _guard(self, name):
+                hooked.append(name)
+        # 模块级函数（upload_da 里按名字直接调用）
+        module_globals = _sys.modules[__name__].__dict__
+        for name in ("generate_da_sla_signature",):
+            fn = module_globals.get(name)
+            if callable(fn):
+                def make(inner):
+                    def guarded(*args, **kwargs):
+                        try:
+                            return inner(*args, **kwargs)
+                        except Exception:
+                            try:
+                                self.error(
+                                    "SLA diag: %s 抛异常:\n%s"
+                                    % (name, _tb.format_exc())
+                                )
+                            except Exception:
+                                pass
+                            raise
+                    return guarded
+                module_globals[name] = make(fn)
+                hooked.append(name)
+        self.info("SLA diag: traceback 钩子已挂 -> %s" % (", ".join(hooked) or "无"))
 
     def _sla_overflow_try(self) -> bool:
         """把 dummy auth 的载荷换成 OPLUS DA 的 diag-mode 认证块（不改控制流）。
