@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (  # noqa: F401  (表格项仍用原生)
     QTableWidgetItem,
 )
 
-from . import config, theme
+from . import config, theme, updater
 from .fluent import (
     PushButton, PrimaryPushButton, ComboBox, LineEdit, ProgressBar, confirm,
     FluentWindow, FluentIcon, Card, FlowLayout,
@@ -65,7 +65,7 @@ class MainWindow(FluentWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MTKFlasher")
+        self.setWindowTitle("iMTKFlasher %s" % updater.local_version_display())
         self.resize(1180, 820)
         self.setMinimumSize(980, 640)
 
@@ -168,7 +168,22 @@ class MainWindow(FluentWindow):
         self.btn_theme.setCheckable(True)
         self.btn_theme.clicked.connect(self.toggle_theme)
         h.addWidget(self.btn_theme)
+
+        self.lbl_version = CaptionLabel("当前版本：" + updater.local_version_display())
+        h.addWidget(self.lbl_version)
+
+        self.btn_update = TransparentPushButton("检查更新")
+        self.btn_update.clicked.connect(self.check_updates)
+        h.addWidget(self.btn_update)
         return bar
+
+    def check_updates(self):
+        """手动检查在线更新（刷机进行中阻止检查/应用）。"""
+        if self.sm.state is AppState.WORKING:
+            from .fluent import notify_warning
+            notify_warning(self, "任务进行中", "设备操作期间请勿检查或应用更新。")
+            return
+        updater.check_for_updates_manual(self)
 
     # ---------------- ①b 连接设置卡片（在"设备连接"页，非常驻）
     def _build_conn_settings(self):

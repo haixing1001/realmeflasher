@@ -200,11 +200,6 @@ def main():
     theme.apply_theme(app)
     win = MainWindow()
     win.show()
-    try:
-        from ui import updater as _updater
-        _updater.start_background_check(win)
-    except Exception:
-        pass          # 更新器失败绝不影响正常启动
     if _ADMIN_DECLINED:
         win.activateWindow()     # 确保 InfoBar 有正确的父窗口几何
         _warn_not_admin(win)

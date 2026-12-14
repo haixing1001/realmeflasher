@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up uv and Python 3.12
         uses: astral-sh/setup-uv@v5
@@ -24,6 +26,75 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --group dev --frozen
+
+      - name: Resolve iMTKFlasher v1.0.X tag and write version.json
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = ""
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $maxPatch = 0
+            git tag -l "v1.0.*" | ForEach-Object {
+              if ($_ -match '^v1\.0\.(\d+)$') {
+                $n = [int]$matches[1]
+                if ($n -gt $maxPatch) { $maxPatch = $n }
+              }
+            }
+            $tag = "v1.0.$($maxPatch + 1)"
+          }
+
+          $meta = uv run python -c @"
+          import hashlib, json, os, pathlib
+
+          h = hashlib.sha256()
+          for rel in ("pyproject.toml", "uv.lock", "MTKFlasher.spec"):
+              if os.path.isfile(rel):
+                  h.update(rel.encode("utf-8"))
+                  h.update(b"\0")
+                  h.update(pathlib.Path(rel).read_bytes())
+
+          for root_rel in (
+              "mtkclient/Loader",
+              "mtkclient/payloads",
+              "mtkclient/Windows",
+              "mtkclient/Library/Filesystem/bin",
+              "mtkclient/Setup",
+              "oplus_super_packer/partition_tools",
+              "oplus_super_packer/partition_tools_linux",
+          ):
+              if not os.path.isdir(root_rel):
+                  continue
+              files = sorted(
+                  p for p in pathlib.Path(root_rel).rglob("*") if p.is_file()
+              )
+              for p in files:
+                  rel = p.as_posix()
+                  h.update(rel.encode("utf-8"))
+                  h.update(b"\0")
+                  h.update(p.read_bytes())
+
+          deps_hash = h.hexdigest()
+          tag = "$tag"
+          ver = tag.lstrip("vV")
+          info = {
+              "app": "iMTKFlasher",
+              "version": ver,
+              "tag": tag,
+              "deps_hash": deps_hash,
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(info, f, ensure_ascii=False, indent=2)
+          print(deps_hash)
+          "@
+
+          $depsHash = ($meta | Select-Object -Last 1).Trim()
+          $version = $tag.TrimStart("v", "V")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "deps_hash=$depsHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved release: iMTKFlasher $tag (deps_hash=$depsHash)"
 
       - name: Run selftest and unit tests
         shell: pwsh
@@ -36,39 +107,112 @@ jobs:
         run: |
           uv run pyinstaller MTKFlasher.spec --noconfirm --clean
 
-      - name: Verify build output and package zip
+      - name: Verify build and create dual update packages + manifest
         shell: pwsh
         run: |
           if (!(Test-Path "dist\MTKFlasher\MTKFlasher.exe")) {
             throw "MTKFlasher.exe was not generated"
           }
+          if (!(Test-Path "dist\MTKFlasher\_internal\version.json")) {
+            throw "_internal/version.json missing from bundle"
+          }
           if (!(Test-Path "dist\MTKFlasher\_internal\mtkclient\Loader\OPPO_MT6989_DA_2025.bin")) {
             throw "OPPO_MT6989_DA_2025.bin missing from bundle"
           }
-          Compress-Archive -Path "dist\MTKFlasher\*" -DestinationPath "MTKFlasher-Windows-x64.zip" -Force
+
+          $env:PKG_TAG = "${{ steps.meta.outputs.tag }}"
+          $env:PKG_VER = "${{ steps.meta.outputs.version }}"
+          $env:PKG_DEPS_HASH = "${{ steps.meta.outputs.deps_hash }}"
+          $env:PKG_REPO = "${{ github.repository }}"
+
+          uv run python -c @"
+          import hashlib, json, os, pathlib, zipfile
+
+          dist_root = pathlib.Path("dist/MTKFlasher")
+          tag = os.environ["PKG_TAG"]
+          version = os.environ["PKG_VER"]
+          deps_hash = os.environ["PKG_DEPS_HASH"]
+          repo = os.environ["PKG_REPO"]
+
+          def sha256_file(path: pathlib.Path) -> str:
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  while True:
+                      chunk = f.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      h.update(chunk)
+              return h.hexdigest()
+
+          # 1) 完整包 iMTKFlasher-Windows-x64.zip
+          full_name = "iMTKFlasher-Windows-x64.zip"
+          with zipfile.ZipFile(full_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for p in sorted(dist_root.rglob("*")):
+                  if p.is_file():
+                      zf.write(p, p.relative_to(dist_root).as_posix())
+
+          # 2) 轻量增量包 iMTKFlasher-app-x64.zip（不含 PySide6/DLL/Loader/partition_tools）
+          app_name = "iMTKFlasher-app-x64.zip"
+          app_files: list[pathlib.Path] = []
+          for rel in ("MTKFlasher.exe", "_internal/version.json", "_internal/base_library.zip"):
+              p = dist_root / rel
+              if p.is_file():
+                  app_files.append(p)
+          assets_dir = dist_root / "_internal/assets"
+          if assets_dir.is_dir():
+              app_files.extend(sorted(p for p in assets_dir.rglob("*") if p.is_file()))
+          packer_dir = dist_root / "_internal/oplus_super_packer"
+          if packer_dir.is_dir():
+              for p in sorted(packer_dir.iterdir()):
+                  if p.is_file():
+                      app_files.append(p)
+
+          with zipfile.ZipFile(app_name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for p in app_files:
+                  zf.write(p, p.relative_to(dist_root).as_posix())
+
+          def asset_entry(fname: str) -> dict:
+              p = pathlib.Path(fname)
+              return {
+                  "name": fname,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{fname}",
+                  "size": p.stat().st_size,
+                  "sha256": sha256_file(p),
+              }
+
+          manifest = {
+              "app": "iMTKFlasher",
+              "version": version,
+              "tag": tag,
+              "deps_hash": deps_hash,
+              "app_asset": asset_entry(app_name),
+              "full_asset": asset_entry(full_name),
+              "notes": f"iMTKFlasher {tag} (Windows x64)",
+          }
+          with open("manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+          print("Full size:", manifest["full_asset"]["size"])
+          print("App delta size:", manifest["app_asset"]["size"])
+          "@
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MTKFlasher-Windows-x64
-          path: MTKFlasher-Windows-x64.zip
-
-      - name: Resolve release tag
-        id: meta
-        shell: pwsh
-        run: |
-          if ("${{ github.ref }}" -like "refs/tags/*") {
-            $tag = "${{ github.ref_name }}"
-          } else {
-            $tag = "v0.3.0-win-b${{ github.run_number }}"
-          }
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          name: iMTKFlasher-Windows-x64
+          path: |
+            iMTKFlasher-Windows-x64.zip
+            iMTKFlasher-app-x64.zip
+            manifest.json
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: MTKFlasher ${{ steps.meta.outputs.tag }} (Windows x64)
+          name: iMTKFlasher ${{ steps.meta.outputs.tag }} (Windows x64)
           generate_notes: true
           make_latest: true
-          files: MTKFlasher-Windows-x64.zip
+          files: |
+            manifest.json
+            iMTKFlasher-app-x64.zip
+            iMTKFlasher-Windows-x64.zip

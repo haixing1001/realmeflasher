@@ -50,6 +50,11 @@ assets_dir = os.path.join(ROOT, "assets")
 if os.path.isdir(assets_dir):
     datas.append((assets_dir, "assets"))
 
+# CI 生成的版本与依赖指纹文件（运行期位于 _internal/version.json）
+version_json = os.path.join(ROOT, "version.json")
+if os.path.isfile(version_json):
+    datas.append((version_json, "."))
+
 hiddenimports = []
 # helper 包的子模块（动态 import / 子进程脚本，PyInstaller 静态分析可能漏）
 hiddenimports += collect_submodules("payload_dumper")
@@ -66,7 +71,28 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebEngineQuick",
+        "PySide6.QtPdf",
+        "PySide6.QtPdfWidgets",
+        "PySide6.Qt3DCore",
+        "PySide6.Qt3DRender",
+        "PySide6.Qt3DInput",
+        "PySide6.Qt3DLogic",
+        "PySide6.Qt3DExtras",
+        "PySide6.Qt3DAnimation",
+        "PySide6.QtCharts",
+        "PySide6.QtDataVisualization",
+        "PySide6.QtMultimedia",
+        "PySide6.QtMultimediaWidgets",
+        "PySide6.QtQuick",
+        "PySide6.QtQuickWidgets",
+        "PySide6.QtQuick3D",
+        "PySide6.QtQuickControls2",
+        "PySide6.QtQml",
+    ],
     cipher=block_cipher,
 )
 
