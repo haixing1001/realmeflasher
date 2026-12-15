@@ -284,11 +284,15 @@ class AdvancedFeaturesPage(QWidget):
         v.addStretch(1)
 
     def _run(self, args, title, desc):
+        # 诊断日志：记录点击 → 确认结果 → 提交，便于定位"点了没反应"卡在哪一步
+        self.main.append_log("[高级功能] 点击：%s\n" % title)
         if not self._confirm(
                 "确认执行：%s" % title,
                 "%s\n\n此操作会改写设备安全配置，可能导致数据丢失或设备无法启动。\n"
                 "仅限自有设备，且已备份 NVRAM/IMEI/用户数据。\n确定继续吗？" % desc):
+            self.main.append_log("[高级功能] 已取消：%s\n" % title)
             return
+        self.main.append_log("[高级功能] 确认，提交命令：%s\n" % " ".join(args))
         self.main.run_command(args, kind="write", label=title)
 
     def _do_lk_patch(self):
