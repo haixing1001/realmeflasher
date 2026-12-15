@@ -68,6 +68,8 @@ class MainWindow(FluentWindow):
         self.setWindowTitle("iMTKFlasher %s" % updater.local_version_display())
         self.resize(1180, 820)
         self.setMinimumSize(980, 640)
+        # 首次打开默认屏幕居中（按可用工作区，避开任务栏）
+        self._center_on_screen()
 
         self.sm = StateMachine()
         self.worker = None
@@ -99,6 +101,23 @@ class MainWindow(FluentWindow):
         self._autodetect_resources()
         self.refresh_ports()
         self._setup_port_monitor()   # 端口监听：COM 模式下自动跟进口号变化
+
+    def _center_on_screen(self):
+        """把窗口居中到当前屏幕的可用工作区（避开任务栏），仅首次打开时调用。"""
+        try:
+            from PySide6.QtGui import QGuiApplication
+            screen = QGuiApplication.primaryScreen()
+            if screen is None:
+                return
+            avail = screen.availableGeometry()   # 不含任务栏的工作区
+            g = self.frameGeometry()
+            g.moveCenter(avail.center())
+            # 保证左上角不越界（多屏 / 任务栏场景）
+            x = max(avail.left(), min(g.left(), avail.right() - g.width()))
+            y = max(avail.top(), min(g.top(), avail.bottom() - g.height()))
+            self.move(x, y)
+        except Exception:
+            pass
 
     # ---------------- 启动时自动探测 DA / Auth
     def _autodetect_resources(self):
@@ -460,8 +479,8 @@ class MainWindow(FluentWindow):
         content.addWidget(self.splitter, 1)
         right.addLayout(content)
 
-        # 日志默认收起，释放主界面空间（用户可点"显示日志"展开）
-        self._set_log_open(False)
+        # 日志默认展开（实时可见连接/读写过程）；用户可点"隐藏日志"折叠
+        self._set_log_open(True)
 
     def _set_log_open(self, show):
         """按目标状态展开/收起日志面板（用 setSizes 控制宽度）。"""
@@ -477,7 +496,7 @@ class MainWindow(FluentWindow):
         """折叠 / 展开右侧日志面板。折叠后页面区独占分屏宽度。"""
         self._set_log_open(not self._log_open)
 
-    # ---------------- ④ 运行日志面板（右侧，可折叠，默认收起）
+    # ---------------- ④ 运行日志面板（右侧，可折叠，默认展开）
     def _build_log_card(self):
         dock = Card("运行日志")
         dv = dock.body

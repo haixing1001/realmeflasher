@@ -225,6 +225,7 @@ def main():
     theme.apply_theme(app)
     win = MainWindow()
     win.show()
+    win._center_on_screen()   # show() 后再居中一次，避免窗口管理器在 show 时重置位置
     if _ADMIN_DECLINED:
         win.activateWindow()     # 确保 InfoBar 有正确的父窗口几何
         _warn_not_admin(win)
