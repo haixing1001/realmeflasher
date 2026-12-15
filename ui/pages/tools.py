@@ -57,7 +57,6 @@ class ToolsPage(QWidget):
         v.addWidget(HintCard(
             "以下动作直接调用 mtkclient 对设备执行，点击后日志区会显示完整输出。"
             "危险操作（如 Crash Preloader）会先二次确认。"
-            "「重启目标」通过 DA/BROM 设置设备重启后的模式，不依赖 adb/fastboot。"
             "「Vbmeta 修补」会改动 verified boot 校验，关校验后允许启动未签名镜像，属安全敏感操作。",
             level="info"))
 
@@ -86,28 +85,7 @@ class ToolsPage(QWidget):
         grid.setColumnStretch(1, 1)
         v.addWidget(panel)
 
-        # ---- 重启目标：经 DA/BROM 设置重启后的目标模式，纯 mtkclient，不依赖 adb/fastboot。
-        rpanel = Card("重启目标")
-        rgrid = QGridLayout()
-        rpanel.body.addLayout(rgrid)
-        rgrid.setContentsMargins(0, 0, 0, 0)
-        rgrid.setHorizontalSpacing(15)
-        rgrid.setVerticalSpacing(12)
-
-        for i, (title_txt, args, desc) in enumerate(REBOOTS):
-            btn = PushButton(title_txt)
-            btn.clicked.connect(lambda _=False, a=args, t=title_txt:
-                                self._run(a, t, False))
-            rgrid.addWidget(btn, i, 0)
-            self._buttons.append(btn)
-
-            desc_lbl = BodyLabel(desc)
-            desc_lbl.setWordWrap(True)
-            rgrid.addWidget(desc_lbl, i, 1)
-
-        rgrid.setColumnStretch(0, 0)
-        rgrid.setColumnStretch(1, 1)
-        v.addWidget(rpanel)
+        # 重启目标已独立到左侧「高级重启」导航页（AdvancedRebootPage）
 
         # ---- Vbmeta 修补：转发 mtkclient `da vbmeta <mode>`，改 vbmeta 头部 0x78 的 flags
         vpanel = Card("Vbmeta 修补")
@@ -170,6 +148,60 @@ class ToolsPage(QWidget):
 
     def set_enabled(self, allowed):
         # 这些操作都要在空闲态发起（操作中禁用，避免并发）
+        ok = "reset" in allowed
+        for b in self._buttons:
+            b.setEnabled(ok)
+
+
+class AdvancedRebootPage(QWidget):
+    """高级重启页：把重启目标从「常用操作」拆出，独立成一个导航页。
+
+    所有目标都经 DA/BROM 设置重启后的模式，不依赖 adb / fastboot 二进制。
+    """
+
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        self._buttons = []
+        self._build()
+
+    def _build(self):
+        v = QVBoxLayout(self)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(16)
+
+        v.addWidget(HintCard(
+            "通过 DA/BROM 设置设备重启后的目标模式，不依赖 adb/fastboot 工具。"
+            "重启后请保持 USB 连接（进入目标模式后端口可能变化）。",
+            level="info"))
+
+        rpanel = Card("重启目标")
+        rgrid = QGridLayout()
+        rpanel.body.addLayout(rgrid)
+        rgrid.setContentsMargins(0, 0, 0, 0)
+        rgrid.setHorizontalSpacing(15)
+        rgrid.setVerticalSpacing(12)
+
+        for i, (title_txt, args, desc) in enumerate(REBOOTS):
+            btn = PushButton(title_txt)
+            btn.clicked.connect(lambda _=False, a=args, t=title_txt:
+                                self._run(a, t))
+            rgrid.addWidget(btn, i, 0)
+            self._buttons.append(btn)
+
+            desc_lbl = BodyLabel(desc)
+            desc_lbl.setWordWrap(True)
+            rgrid.addWidget(desc_lbl, i, 1)
+
+        rgrid.setColumnStretch(0, 0)
+        rgrid.setColumnStretch(1, 1)
+        v.addWidget(rpanel)
+        v.addStretch(1)
+
+    def _run(self, args, title):
+        self.main.run_command(args, kind="connect", label=title)
+
+    def set_enabled(self, allowed):
         ok = "reset" in allowed
         for b in self._buttons:
             b.setEnabled(ok)
