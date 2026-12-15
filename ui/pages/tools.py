@@ -4,11 +4,14 @@
 每个动作对应一条 mtk.py 子命令，复用 main.run_command 起子进程。
 危险/不可逆操作（如 crash）做二次确认。
 """
+import os
+
 from PySide6.QtWidgets import (
-    QGridLayout, QHBoxLayout,
+    QGridLayout, QHBoxLayout, QFileDialog,
     QVBoxLayout, QWidget,
 )
-from ..fluent import PushButton, confirm, Card, BodyLabel, HintCard
+from ..fluent import (PushButton, confirm, Card, BodyLabel, HintCard,
+                      notify_success, notify_error, notify_warning)
 
 from .. import theme
 
@@ -260,15 +263,18 @@ class AdvancedFeaturesPage(QWidget):
         grid.setColumnStretch(1, 1)
         v.addWidget(panel)
 
-        # ---- LK 补丁：定义待补（历史会话细节未提供），先占位禁用，避免误操作
+        # ---- LK 补丁：内嵌 lkpatcher 对 LK image 打 ARM64 针脚（离线操作，不需设备）
         lkpanel = Card("LK 补丁")
         lkgrid = QGridLayout()
         lkpanel.body.addLayout(lkgrid)
         lkgrid.setContentsMargins(0, 0, 0, 0)
-        self.btn_lk_patch = PushButton("LK 补丁（待定义）")
-        self.btn_lk_patch.setEnabled(False)
+        self.btn_lk_patch = PushButton("选择 LK 镜像并打补丁")
+        self.btn_lk_patch.clicked.connect(self._do_lk_patch)
         lkgrid.addWidget(self.btn_lk_patch, 0, 0)
-        lkdesc = BodyLabel("待补充具体逻辑：改 lk_a/lk_b 哪些字节/偏移，或复刻 Alderbridge huawei_lk_patch。")
+        lkdesc = BodyLabel(
+            "对 MTK LK image（如 lk_a.bin）打 3 个 ARM64 针脚：解锁 fastboot / 去警告 / "
+            "伪装锁状态。输出 patched 镜像后，请在「分区表」页用「写入所选」刷回当前槽 lk 分区。"
+            "刷 LK 有变砖风险，操作前务必备份原镜像。")
         lkdesc.setWordWrap(True)
         lkgrid.addWidget(lkdesc, 0, 1)
         lkgrid.setColumnStretch(0, 0)
@@ -285,12 +291,43 @@ class AdvancedFeaturesPage(QWidget):
             return
         self.main.run_command(args, kind="write", label=title)
 
-    def _confirm(self, title, text):
-        return confirm(self, title, text, yes="确认执行", cancel="取消")
+    def _do_lk_patch(self):
+        """选 LK 镜像 → 内嵌 lkpatcher 打补丁 → 输出到 data/read（离线，不碰设备）。"""
+        src, _ = QFileDialog.getOpenFileName(
+            self, "选择 LK 镜像", "", "LK image (*.bin *.img);;All (*)")
+        if not src:
+            return
+        from .. import config as cfg
+        out_dir = getattr(self.main, "read_dir", None) or cfg.DIR_READ
+        os.makedirs(out_dir, exist_ok=True)
+        out = os.path.join(out_dir, "lk_patched.bin")
+        if os.path.exists(out):
+            # 避免覆盖上一次产物：加序号
+            i = 1
+            while os.path.exists(os.path.join(out_dir, "lk_patched_%d.bin" % i)):
+                i += 1
+            out = os.path.join(out_dir, "lk_patched_%d.bin" % i)
+
+        self.main.append_log("[lkpatch] 源文件：%s\n" % src)
+        try:
+            from .. import lk_patch
+            rep = lk_patch.patch_lk_image(src, out)
+        except Exception as e:
+            notify_error(self, "LK 补丁失败", "%s: %s" % (type(e).__name__, e))
+            return
+        if not rep.get("ok"):
+            notify_error(self, "LK 补丁失败", rep.get("message", "未知错误"))
+            self.main.append_log("[lkpatch] 失败：%s\n" % rep.get("message", ""))
+            return
+        self.main.append_log("[lkpatch] %s\n输出：%s\n" % (rep["message"], out))
+        notify_success(
+            self, "LK 补丁完成",
+            "%s\n\n输出：%s\n\n请在「分区表」页用「写入所选」把此镜像刷回当前槽 "
+            "lk_a / lk_b 分区。刷 LK 有变砖风险，务必先备份原镜像。" % (rep["message"], out))
 
     def set_enabled(self, allowed):
         ok = "reset" in allowed
         for b in self._buttons:
             b.setEnabled(ok)
-        # LK 补丁未定义，始终禁用
-        self.btn_lk_patch.setEnabled(False)
+        # LK 补丁是离线文件操作，不依赖设备状态，始终可用
+        self.btn_lk_patch.setEnabled(True)

@@ -62,6 +62,11 @@ assets_dir = os.path.join(ROOT, "assets")
 if os.path.isdir(assets_dir):
     datas.append((assets_dir, "assets"))
 
+# LK 补丁：vendored lkpatcher/liblk/pyasn1（ui.lk_patch 用 sys.path 动态加载，须显式打包）
+vendor_dir = os.path.join(ROOT, "vendor")
+if os.path.isdir(vendor_dir):
+    datas.append((vendor_dir, "vendor"))
+
 # CI 生成的版本与依赖指纹文件（运行期位于 _internal/version.json）
 version_json = os.path.join(ROOT, "version.json")
 if os.path.isfile(version_json):
@@ -75,7 +80,14 @@ hiddenimports += collect_submodules("mtkclient")
 # GUI 侧动态 import
 hiddenimports += ["mtk"]
 # 分区表导出（scatter）：方法内相对导入，显式声明确保打包收录
-hiddenimports += ["ui.scatter_export", "ui.official_scatter", "ui.yaml_scatter_to_xml"]
+hiddenimports += ["ui.scatter_export", "ui.official_scatter", "ui.yaml_scatter_to_xml", "ui.lk_patch"]
+# LK 补丁 vendored 包（sys.path 动态加载，静态分析覆盖不到）
+hiddenimports += ["lkpatcher", "lkpatcher.patcher", "lkpatcher.config", "lkpatcher.exceptions",
+                  "liblk", "liblk.image", "liblk.exceptions", "liblk.constants",
+                  "liblk.structures", "liblk.structures.header", "liblk.structures.partition",
+                  "liblk.structures.certificate",
+                  "pyasn1", "pyasn1.codec", "pyasn1.codec.der", "pyasn1.codec.der.decoder",
+                  "pyasn1.codec.der.encoder", "pyasn1.error", "pyasn1.type", "pyasn1.type.univ"]
 
 a = Analysis(
     ["main.py"],
