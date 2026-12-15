@@ -1399,8 +1399,21 @@ class DaHandler(metaclass=LogBase):
         elif cmd == "reset":
             if os.path.exists(os.path.join(self.mtk.config.hwparam_path, ".state")):
                 os.remove(os.path.join(self.mtk.config.hwparam_path, ".state"))
-            mtk.daloader.shutdown(bootmode=0)
-            print("Reset command was sent. Disconnect usb cable to power off.")
+            # 通过 DA 设置重启后的目标模式（不依赖 adb/fastboot 二进制）。
+            # 老式 `meta <mode>` 走 PreLoader CDC，设备已在 DA 模式时那条通道关闭，
+            # 会空等重连超时；reset <mode> 走 DA 的 SET-BOOT-MODE + REBOOT 才可靠。
+            from mtkclient.Library.DA.xmlflash.xml_lib import ShutDownModes
+            _mode = getattr(args, "mode", "NORMAL") or "NORMAL"
+            _bootmode = {
+                "NORMAL": ShutDownModes.NORMAL,
+                "FASTBOOT": ShutDownModes.FASTBOOT,
+                "BOOTLOADER": ShutDownModes.FASTBOOT,
+                "META": ShutDownModes.META,
+                "TEST": ShutDownModes.TEST,
+                "HOME": ShutDownModes.HOME_SCREEN,
+            }.get(str(_mode).upper(), ShutDownModes.NORMAL)
+            mtk.daloader.shutdown(bootmode=_bootmode)
+            print("Reset command was sent (mode=%s). Disconnect usb cable to power off." % _mode)
         elif cmd == "da":
             subcmd = args.subcmd
             if subcmd is None:

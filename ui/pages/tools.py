@@ -30,11 +30,11 @@ ACTIONS = [
 # （mtkclient 对空模式会直接报错 "You need to give a metamode as argument"）。
 REBOOTS = [
     ("系统重启", ["reset"], "正常重启设备，退出刷机 / BROM 模式"),
-    ("Bootloader / Fastboot", ["meta", "FASTBOOT"],
-     "通过 DA 重启到 Bootloader（Fastboot）模式，无需 fastboot 工具"),
+    ("Bootloader / Fastboot", ["reset", "FASTBOOT"],
+     "通过 DA 下发 SET-BOOT-MODE=FASTBOOT 后重启进 Bootloader（Fastboot），无需 fastboot 工具"),
     ("工厂模式 Factory", ["meta", "FACTFACT"], "重启到工厂测试模式（FACTFACT）"),
     ("工厂模式 M", ["meta", "FACTORYM"], "重启到工厂模式（FACTORYM）"),
-    ("Meta 模式", ["meta", "METAMETA"], "重启到 Meta 工程模式（METAMETA）"),
+    ("Meta 模式", ["reset", "META"], "通过 DA 重启到 Meta 工程模式（META）"),
     ("高级 Meta 模式", ["meta", "ADVEMETA"], "重启到高级 Meta 工程模式（ADVEMETA）"),
     ("AT+NBOOT 模式", ["meta", "AT+NBOOT"], "重启到 AT+NBOOT 模式（基带 / Modem 调试用）"),
     ("Meta 模式（看门狗）", ["meta2"], "通过看门狗复位进入 Meta 模式（部分机型适用）"),
