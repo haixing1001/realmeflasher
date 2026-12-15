@@ -195,11 +195,29 @@ def main():
         selftest()
         return
     _setup_native_dialog_platformtheme()
+    # Windows 任务栏图标分组：给进程一个显式 AppUserModelID，否则任务栏可能沿用
+    # 默认 python/exe 图标而不显示 setWindowIcon 设置的图标（必须在建窗口前调用）。
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "iMTKFlasher.App.1")
+        except Exception:
+            pass
     from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QIcon
     from PySide6.QtCore import Qt
-    from ui import theme
+    from ui import theme, config as _cfg
     from ui.main import MainWindow
     app = QApplication(sys.argv)
+    # 窗口/任务栏图标：spec 的 icon= 只设 exe 文件图标，运行时窗口图标需显式设置。
+    # _cfg.RES 冻结时指向 _MEIPASS（onedir 下为 _internal/），源码时指向项目根。
+    try:
+        _icon = os.path.join(_cfg.RES, "assets", "app.ico")
+        if os.path.isfile(_icon):
+            app.setWindowIcon(QIcon(_icon))
+    except Exception as _e:
+        print("setWindowIcon failed: %s" % _e)
     # 文件选择框走桌面原生对话框（KDE/GNOME→portal 原生框、Windows→IFileDialog），
     # 跟随系统配色。AA_DontUseNativeDialogs=False = 允许用原生。
     # Linux 的原生框由 _setup_native_dialog_platformtheme() 启用 xdgdesktopportal
