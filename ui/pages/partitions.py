@@ -4,8 +4,9 @@
 数据来自 Session 解析 mtk.py printgpt 的 GPT 输出。
 """
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QTableWidgetItem, QVBoxLayout, QWidget, QDialog,
 )
 from ..fluent import (
@@ -49,124 +50,134 @@ class PartitionPage(QWidget):
         v.setContentsMargins(16, 16, 16, 16)
         v.setSpacing(8)
 
-        # 工具条（FlowLayout：容器变窄时自动换行，避免挤压截断）
-        bar = FlowLayout()
-        bar.setHorizontalSpacing(8)
-        bar.setVerticalSpacing(6)
+        # 工具区 A：搜索筛选、输出目录与读写/擦除主操作（卡片条）
+        row_a = QFrame()
+        row_a.setObjectName("toolbarStrip")
+        va = QVBoxLayout(row_a)
+        va.setContentsMargins(12, 10, 12, 10)
+        va.setSpacing(8)
+
+        line1 = FlowLayout()
+        line1.setHorizontalSpacing(8)
+        line1.setVerticalSpacing(6)
         self.search = LineEdit()
         self.search.setPlaceholderText("搜索分区名…")
         self.search.textChanged.connect(self._filter)
-        self.search.setMaximumWidth(240)
-        bar.addWidget(self.search)
+        self.search.setMinimumWidth(140)
+        self.search.setMaximumWidth(175)
+        line1.addWidget(self.search)
 
         self.chk_all = CheckBox("全选")
         self.chk_all.stateChanged.connect(self._toggle_all)
-        bar.addWidget(self.chk_all)
+        line1.addWidget(self.chk_all)
 
         self.lbl_count = LineEdit("共 0 个分区")
         self.lbl_count.setReadOnly(True)
-        self.lbl_count.setMaximumWidth(160)
-        bar.addWidget(self.lbl_count)
+        self.lbl_count.setMaximumWidth(120)
+        line1.addWidget(self.lbl_count)
 
         # 读取输出目录：用户可选，留空 = 默认 data/read
-        bar.addWidget(BodyLabel("输出目录"))
+        line1.addWidget(BodyLabel("输出目录"))
         self.in_outdir = LineEdit()
         self.in_outdir.setPlaceholderText("默认 data/read")
-        self.in_outdir.setMaximumWidth(220)
-        bar.addWidget(self.in_outdir)
+        self.in_outdir.setMaximumWidth(155)
+        line1.addWidget(self.in_outdir)
         self.btn_browse_out = PushButton("浏览…")
         self.btn_browse_out.clicked.connect(self._browse_outdir)
-        bar.addWidget(self.btn_browse_out)
+        line1.addWidget(self.btn_browse_out)
+        va.addLayout(line1)
 
-        # 快捷操作：直接对勾选的分区执行（放在"重新读取"左侧）
+        line2 = FlowLayout()
+        line2.setHorizontalSpacing(8)
+        line2.setVerticalSpacing(6)
+        # 快捷操作：直接对勾选的分区执行
         self.btn_read_sel = PrimaryPushButton("读取所选")
         self.btn_read_sel.clicked.connect(self._read_selected)
-        bar.addWidget(self.btn_read_sel)
+        line2.addWidget(self.btn_read_sel)
 
         self.btn_write_sel = PushButton("写入所选…")
         self.btn_write_sel.clicked.connect(self._write_selected)
-        bar.addWidget(self.btn_write_sel)
+        line2.addWidget(self.btn_write_sel)
 
-        # 擦除深度：快速 = FORMAT 命令（DA 清映射/元数据，秒级，不清数据位）；
-        # 完整 = es 逐扇区写零（慢，但覆写全部数据，适合"擦干净再出手/回收"）。
-        # 两者都映射到 mtkclient 原生命令，不改引擎。默认快速（快、对闪存寿命友好）。
-        bar.addWidget(BodyLabel("擦除"))
+        # 擦除深度：快速 / 完整（写零）
+        line2.addWidget(BodyLabel("擦除"))
         self.cmb_erase = ComboBox()
         self.cmb_erase.addItem("快速", userData="quick")
         self.cmb_erase.addItem("完整（写零）", userData="full")
         self.cmb_erase.setMaximumWidth(120)
-        bar.addWidget(self.cmb_erase)
+        line2.addWidget(self.cmb_erase)
 
         self.btn_erase_sel = PushButton("擦除所选")
         self.btn_erase_sel.setObjectName("danger")
         self.btn_erase_sel.clicked.connect(self._erase_selected)
-        bar.addWidget(self.btn_erase_sel)
+        line2.addWidget(self.btn_erase_sel)
 
-        # 恢复出厂：擦 userdata + cache（+可选 metadata）。等价官方恢复出厂的数据层，
-        # 但不碰系统/基带。与"擦除所选"分开——语义更明确、避免用户去勾 userdata 误操作。
         self.btn_factory = PushButton("恢复出厂设置…")
         self.btn_factory.setObjectName("danger")
         self.btn_factory.clicked.connect(self._factory_reset)
-        bar.addWidget(self.btn_factory)
+        line2.addWidget(self.btn_factory)
 
         self.btn_reload = PushButton("重新读取分区表")
         self.btn_reload.clicked.connect(self._reload)
-        bar.addWidget(self.btn_reload)
+        line2.addWidget(self.btn_reload)
+        va.addLayout(line2)
+        v.addWidget(row_a)
 
-        # 分区表导出：GPT 二进制（gpt 命令）+ scatter XML（本地生成）。
-        # 都基于已读取的分区表，不需要额外握手；走持久 server 会话或直接本地写。
+        # 工具区 B：分区表/Scatter 导出 + A/B 槽位管理胶囊条
+        row_b = QFrame()
+        row_b.setObjectName("toolbarStrip")
+        vb = FlowLayout(row_b)
+        vb.setContentsMargins(12, 8, 12, 8)
+        vb.setHorizontalSpacing(8)
+        vb.setVerticalSpacing(6)
+
         self.btn_export_gpt = PushButton("导出 GPT")
         self.btn_export_gpt.clicked.connect(self._export_gpt)
-        bar.addWidget(self.btn_export_gpt)
+        vb.addWidget(self.btn_export_gpt)
 
         self.btn_export_scatter = PushButton("导出 scatter")
         self.btn_export_scatter.clicked.connect(self._export_scatter)
-        bar.addWidget(self.btn_export_scatter)
+        vb.addWidget(self.btn_export_scatter)
 
         # 官方 YAML 格式 scatter（SP Flash Tool 可直接用），基于内置官方模板改写
         self.btn_export_official = PushButton("导出官方 scatter")
         self.btn_export_official.clicked.connect(self._export_official_scatter)
-        bar.addWidget(self.btn_export_official)
+        vb.addWidget(self.btn_export_official)
 
         # 自定义绝对地址读写（绕过 GPT，GPT 损坏时按物理偏移救数据/调试用）
         self.btn_raw = PushButton("自定义地址读写…")
         self.btn_raw.clicked.connect(self._raw_address)
-        bar.addWidget(self.btn_raw)
+        vb.addWidget(self.btn_raw)
 
         # —— 激活槽检测 + preloader 自动选槽写入 ——
-        # preloader 物理上在独立 boot 区（boot1=A 槽 / boot2=B 槽），不在 GPT user 区，
-        # 按 preloader_a/b 名字写会查不到。刷 preloader 必须写「当前激活槽」对应的
-        # boot 区，写错槽 = 设备照样开不了机。这里读 misc（回退 para）自动判定激活槽，
-        # 免去人工猜槽位——这是救砖最容易翻车的一步。
         self.lbl_slot = BodyLabel("激活槽：未检测")
-        bar.addWidget(self.lbl_slot)
+        self.lbl_slot.setObjectName("slotPill")
+        vb.addWidget(self.lbl_slot)
 
         self.btn_detect_slot = PushButton("检测当前槽")
         self.btn_detect_slot.clicked.connect(self._detect_slot)
-        bar.addWidget(self.btn_detect_slot)
+        vb.addWidget(self.btn_detect_slot)
 
         # —— 切槽：改 misc 偏移 0x800 的槽位标志（读 misc → 改字节 → 写回）——
-        # 与上面的「检测当前槽」共用同一套 misc@0x800 约定；写错槽会开不了机，
-        # 故各带二次确认。A 槽写 "_a"、B 槽写 "_b"。
         self.btn_slot_a = PushButton("设为 A 槽")
         self.btn_slot_a.setObjectName("danger")
         self.btn_slot_a.clicked.connect(lambda: self._switch_slot("_a"))
-        bar.addWidget(self.btn_slot_a)
+        vb.addWidget(self.btn_slot_a)
 
         self.btn_slot_b = PushButton("设为 B 槽")
         self.btn_slot_b.setObjectName("danger")
         self.btn_slot_b.clicked.connect(lambda: self._switch_slot("_b"))
-        bar.addWidget(self.btn_slot_b)
+        vb.addWidget(self.btn_slot_b)
 
         self.btn_write_pre = PushButton("写入 preloader 到激活槽…")
         self.btn_write_pre.clicked.connect(self._write_preloader_active)
-        bar.addWidget(self.btn_write_pre)
+        vb.addWidget(self.btn_write_pre)
 
-        v.addLayout(bar)
+        v.addWidget(row_b)
 
         # 表格
         self.table = TableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["", "分区名", "偏移", "大小", "类型"])
+        self.table.setHorizontalHeaderLabels(["", "分区名", "偏移", "大小", "类型/安全等级"])
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -174,20 +185,43 @@ class PartitionPage(QWidget):
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.Fixed)
         hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)  # 分区名自适应长名
-        hh.setSectionResizeMode(2, QHeaderView.Interactive)
-        hh.setSectionResizeMode(3, QHeaderView.Interactive)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(4, QHeaderView.Stretch)
-        # 勾选框列：Windows 的复选框指示器 + 内边距比 Linux 宽，30px 会把"对号"裁掉，
-        # 放宽到 36px 保证完整显示（三处列表同款，见 backup_page/gpt_page）。
         self.table.setColumnWidth(0, 36)
-        self.table.setColumnWidth(2, 160)
-        self.table.setColumnWidth(3, 120)
         # 允许横向滚动兜底：窗口再窄也能滚到被遮的列，绝不静默截断
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         v.addWidget(self.table, 1)
 
     # ---------- 数据填充
+    def _set_row_cells(self, row, name, offset, size, ptype=""):
+        mono = QFont(theme.FONT_MONO, 10)
+        item = QTableWidgetItem()
+        item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+        item.setCheckState(Qt.Unchecked)
+        self.table.setItem(row, 0, item)
+        self.table.setItem(row, 1, QTableWidgetItem(name))
+
+        off_item = QTableWidgetItem("0x%x" % offset)
+        off_item.setFont(mono)
+        self.table.setItem(row, 2, off_item)
+
+        sz_item = QTableWidgetItem(_hsize(size))
+        sz_item.setFont(mono)
+        self.table.setItem(row, 3, sz_item)
+
+        low = name.lower()
+        base_name = low[:-2] if low.endswith(("_a", "_b")) else low
+        is_crit = (low in CRITICAL) or (base_name in CRITICAL)
+        if is_crit:
+            tag = "⚠ 关键分区 · %s" % ptype if ptype else "⚠ 关键分区"
+            type_item = QTableWidgetItem(tag)
+            type_item.setForeground(QColor("#f59e0b"))
+        else:
+            type_item = QTableWidgetItem(ptype or "常规分区")
+        self.table.setItem(row, 4, type_item)
+
     def on_partition(self, ev):
         """worker 流式解析到单个分区时调用（实时）。"""
         name = ev["name"]
@@ -195,14 +229,7 @@ class PartitionPage(QWidget):
             return
         row = self.table.rowCount()
         self.table.insertRow(row)
-        item = QTableWidgetItem()
-        item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-        item.setCheckState(Qt.Unchecked)
-        self.table.setItem(row, 0, item)
-        self.table.setItem(row, 1, QTableWidgetItem(name))
-        self.table.setItem(row, 2, QTableWidgetItem("0x%x" % ev.get("offset", 0)))
-        self.table.setItem(row, 3, QTableWidgetItem(_hsize(ev.get("size", 0))))
-        self.table.setItem(row, 4, QTableWidgetItem(""))
+        self._set_row_cells(row, name, ev.get("offset", 0), ev.get("size", 0), ev.get("type", ""))
         self.meta[name] = ev
         self.lbl_count.setText("共 %d 个分区" % self.table.rowCount())
         # 流式新增行后按当前搜索词过滤，避免搜索状态下新行破坏过滤视图
@@ -218,14 +245,7 @@ class PartitionPage(QWidget):
         for name, m in self.meta.items():
             row = self.table.rowCount()
             self.table.insertRow(row)
-            item = QTableWidgetItem()
-            item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            item.setCheckState(Qt.Unchecked)
-            self.table.setItem(row, 0, item)
-            self.table.setItem(row, 1, QTableWidgetItem(name))
-            self.table.setItem(row, 2, QTableWidgetItem("0x%x" % m.get("offset", 0)))
-            self.table.setItem(row, 3, QTableWidgetItem(_hsize(m.get("size", 0))))
-            self.table.setItem(row, 4, QTableWidgetItem(m.get("type", "")))
+            self._set_row_cells(row, name, m.get("offset", 0), m.get("size", 0), m.get("type", ""))
         self.lbl_count.setText("共 %d 个分区" % self.table.rowCount())
         # 重建后重新应用搜索过滤，避免操作/刷新后过滤丢失（恢复成全部分区）
         self._apply_filter()

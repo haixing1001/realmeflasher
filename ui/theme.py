@@ -25,16 +25,20 @@ MUTED = "#6b6b6b"      # 弱化文字
 FONT_UI = "Microsoft YaHei UI"
 FONT_MONO = "Consolas"
 
-# 当前明暗模式（"light" / "dark"）
-MODE = "light"
+# 当前明暗模式（"light" / "dark"，默认遵循 Stitch Dark 工程工作台风格）
+MODE = "dark"
 
 
 def set_mode(mode):
-    """切换明暗主题（交给 qfluentwidgets.setTheme）。"""
+    """切换明暗主题（交给 qfluentwidgets.setTheme，并统一 Fluent 蓝强调色）。"""
     global MODE
-    from .fluent import setTheme, Theme
+    from .fluent import setTheme, setThemeColor, Theme
     MODE = "dark" if mode == "dark" else "light"
     setTheme(Theme.DARK if MODE == "dark" else Theme.LIGHT)
+    try:
+        setThemeColor("#0078d4")
+    except Exception:
+        pass
 
 
 def toggle():
@@ -171,7 +175,7 @@ class _PopupPaletteFix(QObject):
         return False
 
 
-def apply_theme(app, mode="light"):
+def apply_theme(app, mode="dark"):
     """应用 Fluent 主题。
 
     QFluentWidgets 的控件样式是内建的，app 级只需设定明暗 + 极少量补充 QSS
@@ -248,20 +252,99 @@ def file_dialog(parent, title, cur="", mode="dir", name_filter=""):
 
 
 def qss():
-    """极简补充 QSS：等宽字体 + 危险按钮警示色。
+    """作用域限定的补充 QSS：等宽字体、工程卡片边框、状态胶囊、终端日志配色。
 
     PushButton 继承自 QPushButton，故 QPushButton#danger 选择器仍能命中，
-    用于给"擦除/crash"等危险按钮保留红色文字的安全提示。
+    用于给"擦除/恢复出厂"等危险按钮保留警示色。
 
-    注意：这里**不再**放任何 `background: transparent` 之类的背景覆盖规则。
-    早期为让数据表格融入卡片底色而加的 `QTreeView/QTableView/TableWidget
-    { background: transparent }` 是文件对话框表头黑底的根源——它会渗入
-    QFileDialog 内部视图，把文件列表/表头变透明、衬在暗色上（每次打开都复现，
-    且靠给对话框打补丁治不住，因为规则是 app 级、每次打开都重新命中）。现已
-    彻底删除，数据表格改由各页自身控制背景，文件对话框恢复 Qt 默认浅色可读。
+    注意：所有容器/标签样式均严格按 `#objectName` 限定，绝不添加全局
+    `QTreeView/QTableView/TableWidget { background: transparent }`，避免渗入
+    QFileDialog 内部视图导致黑底黑字。
     """
+    if MODE == "dark":
+        return """
+QLineEdit#mono, QPlainTextEdit#mono { font-family: "Consolas"; }
+QPlainTextEdit#log {
+    font-family: "Consolas";
+    font-size: 12px;
+    background: #111318;
+    color: #dbe3ee;
+    border: 1px solid #2e3440;
+    border-radius: 8px;
+    padding: 8px;
+}
+QPushButton#danger { color: #f87171; border-color: rgba(248, 113, 113, 0.45); }
+QFrame#statusPill {
+    background: #191c22;
+    border: 1px solid #2e3440;
+    border-radius: 14px;
+}
+QFrame#telemetryTile {
+    background: #191c22;
+    border: 1px solid #2e3440;
+    border-radius: 8px;
+}
+QFrame#toolbarStrip {
+    background: #1f232b;
+    border: 1px solid #2e3440;
+    border-radius: 10px;
+}
+QLabel#versionBadge {
+    background: #252a34;
+    color: #9fb3c8;
+    border: 1px solid #2e3440;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-family: "Consolas";
+}
+QLabel#slotPill {
+    background: rgba(16, 185, 129, 0.14);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    border-radius: 6px;
+    padding: 3px 10px;
+}
+"""
     return """
 QLineEdit#mono, QPlainTextEdit#mono { font-family: "Consolas"; }
-QPlainTextEdit#log { font-family: "Consolas"; font-size: 12px; }
-QPushButton#danger { color: #c0392b; }
+QPlainTextEdit#log {
+    font-family: "Consolas";
+    font-size: 12px;
+    background: #f6f8fa;
+    color: #1f2328;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    padding: 8px;
+}
+QPushButton#danger { color: #c0392b; border-color: rgba(192, 57, 43, 0.40); }
+QFrame#statusPill {
+    background: #f3f5f8;
+    border: 1px solid #d0d7de;
+    border-radius: 14px;
+}
+QFrame#telemetryTile {
+    background: #f8fafc;
+    border: 1px solid #d8dee6;
+    border-radius: 8px;
+}
+QFrame#toolbarStrip {
+    background: #f6f8fa;
+    border: 1px solid #d8dee6;
+    border-radius: 10px;
+}
+QLabel#versionBadge {
+    background: #eef2f6;
+    color: #475569;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-family: "Consolas";
+}
+QLabel#slotPill {
+    background: rgba(46, 139, 87, 0.12);
+    color: #1e7e48;
+    border: 1px solid rgba(46, 139, 87, 0.32);
+    border-radius: 6px;
+    padding: 3px 10px;
+}
 """

@@ -15,7 +15,7 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QFont
+from PySide6.QtGui import QAction, QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout,
     QWidget,
@@ -28,10 +28,10 @@ from PySide6.QtWidgets import (  # noqa: F401  (表格项仍用原生)
 from . import config, theme, updater
 from .fluent import (
     PushButton, PrimaryPushButton, ComboBox, LineEdit, ProgressBar, confirm,
-    FluentWindow, FluentIcon, Card, FlowLayout,
+    FluentWindow, FluentIcon, Card, FlowLayout, NavigationItemPosition,
     TransparentPushButton, SmoothScrollArea, TreeWidget, HintCard,
-    BodyLabel, CaptionLabel, TableWidget, setStyleSheet, transparent_scroll,
-    PlainTextEdit, CheckBox, ToolTipFilter, ToolTipPosition,
+    BodyLabel, CaptionLabel, StrongBodyLabel, TableWidget, setStyleSheet,
+    transparent_scroll, PlainTextEdit, CheckBox, ToolTipFilter, ToolTipPosition,
 )
 from .state import AppState, StateMachine
 from .worker import MtkServerSession
@@ -65,15 +65,17 @@ class MainWindow(FluentWindow):
 
     def __init__(self):
         super().__init__()
-        # 导航栏默认展开宽度 322px 偏宽，收窄到 210px（图标+文字仍完整显示，
-        # 给内容区让出更多空间）。必须在导航项 addItem 之前设置。
+        self.setWindowTitle("iMTKFlasher %s" % updater.local_version_display())
+        self.resize(1240, 820)
+        self.setMinimumSize(980, 640)
+        # 导航栏收窄到 210px 并在宽窗口保持并排展开（必须在 resize 之后调用，
+        # 否则窗口默认宽 640 < minimumExpandWidth 会误入浮层 MENU 模式遮挡正文）。
         try:
             self.navigationInterface.panel.setExpandWidth(210)
+            self.navigationInterface.setMinimumExpandWidth(900)
+            self.navigationInterface.expand(useAni=False)
         except Exception:
             pass
-        self.setWindowTitle("iMTKFlasher %s" % updater.local_version_display())
-        self.resize(1180, 820)
-        self.setMinimumSize(980, 640)
         # 首次打开默认屏幕居中（按可用工作区，避开任务栏）
         self._center_on_screen()
 
@@ -148,58 +150,59 @@ class MainWindow(FluentWindow):
     def toggle_theme(self):
         # 切换 Fluent 明暗主题（qfluentwidgets.setTheme），并更新按钮文案
         mode = theme.toggle()
-        # 同步应用级 QPalette：暗色设深色调色板（修原生文件对话框黑底黑字），
-        # 亮色恢复默认。否则运行时切主题后调色板不更新，对话框仍读不清。
         from PySide6.QtWidgets import QApplication
         theme.apply_theme(QApplication.instance(), mode)
-        self.btn_theme.setText("亮色" if mode == "dark" else "暗色")
+        if hasattr(self, "btn_theme"):
+            self.btn_theme.setText("切换亮色" if mode == "dark" else "切换暗色")
         self.append_log("[主题] 已切换到%s主题\n" % ("暗色" if mode == "dark" else "亮色"))
 
-    # ---------------- ① 连接状态条（跨页常驻，纤细一行）
+    # ---------------- ① 顶部命令与进度条（跨页常驻）
     def _build_conn_bar(self):
-        """构建常驻连接状态条，返回一个 QWidget。
-
-        只保留跨页都需要的状态：连接状态点 + 状态文案 + 连接/停止按钮 +
-        日志折叠 + 主题切换。详细的连接设置（模式/端口/DA/Preloader/Auth）
-        移到"设备连接"页，避免常驻区被大面板挤占。
-        """
+        """构建常驻命令状态条：状态胶囊 + 版本徽章 + 进度条 + 日志折叠 + 主操作按钮。"""
         bar = QWidget()
-        h = FlowLayout(bar)
+        h = QHBoxLayout(bar)
         h.setContentsMargins(0, 0, 0, 0)
-        h.setHorizontalSpacing(8)
-        h.setVerticalSpacing(4)
+        h.setSpacing(10)
 
-        # 状态指示点：纯装饰小圆点（QWidget + 圆角，非表单控件，保持 Fluent 净化）
+        # 状态指示胶囊
+        self.status_pill = QFrame()
+        self.status_pill.setObjectName("statusPill")
+        sp = QHBoxLayout(self.status_pill)
+        sp.setContentsMargins(12, 5, 12, 5)
+        sp.setSpacing(8)
         self.dot = QWidget()
-        self.dot.setFixedSize(12, 12)
+        self.dot.setFixedSize(10, 10)
         self.dot.setStyleSheet(_status_dot(theme.FAINT))
-        h.addWidget(self.dot)
-
+        sp.addWidget(self.dot)
         self.lbl_state = BodyLabel("空闲")
-        h.addWidget(self.lbl_state)
+        sp.addWidget(self.lbl_state)
+        h.addWidget(self.status_pill)
 
-        # 主操作：连接/读取分区表（Primary）
-        self.btn_connect = PrimaryPushButton("读取分区表")
-        self.btn_connect.clicked.connect(self.toggle_connect)
-        h.addWidget(self.btn_connect)
+        self.lbl_version = CaptionLabel("当前版本：" + updater.local_version_display())
+        self.lbl_version.setObjectName("versionBadge")
+        h.addWidget(self.lbl_version)
 
-        # 辅助操作：日志折叠 / 主题切换（Transparent，弱化视觉）
+        # 内联全局进度（与 Stitch 顶部命令条对齐，节省纵向空间）
+        self.lbl_op = CaptionLabel("就绪")
+        self.lbl_op.setMinimumWidth(80)
+        self.progress = ProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.lbl_pct = CaptionLabel("0%")
+        self.lbl_pct.setFont(QFont(theme.FONT_MONO, 10))
+        h.addSpacing(4)
+        h.addWidget(self.lbl_op)
+        h.addWidget(self.progress, 1)
+        h.addWidget(self.lbl_pct)
+
+        # 日志折叠 / 主操作按钮
         self.btn_log = TransparentPushButton("隐藏日志")
         self.btn_log.clicked.connect(self._toggle_log_panel)
         h.addWidget(self.btn_log)
 
-        # 主题按钮：文案显示"点击后将切换到的主题"（暗色时显示"亮色"）
-        self.btn_theme = TransparentPushButton("亮色" if theme.MODE == "dark" else "暗色")
-        self.btn_theme.setCheckable(True)
-        self.btn_theme.clicked.connect(self.toggle_theme)
-        h.addWidget(self.btn_theme)
-
-        self.lbl_version = CaptionLabel("当前版本：" + updater.local_version_display())
-        h.addWidget(self.lbl_version)
-
-        self.btn_update = TransparentPushButton("检查更新")
-        self.btn_update.clicked.connect(self.check_updates)
-        h.addWidget(self.btn_update)
+        self.btn_connect = PrimaryPushButton("读取分区表")
+        self.btn_connect.clicked.connect(self.toggle_connect)
+        h.addWidget(self.btn_connect)
         return bar
 
     def check_updates(self):
@@ -218,35 +221,37 @@ class MainWindow(FluentWindow):
         主操作"刷新端口"用 PushButton（次操作层级）。
         这些是低频配置项，从常驻区移到"设备连接"页，减少常驻区占用。
         """
-        card = Card("连接设置")
+        card = Card("联机预设与引导配置")
         gl = QGridLayout()
         card.body.addLayout(gl)
         gl.setContentsMargins(4, 4, 4, 4)
-        gl.setHorizontalSpacing(15)   # 控件水平间距 15px
-        gl.setVerticalSpacing(12)     # 控件垂直间距 12px
+        gl.setHorizontalSpacing(14)
+        gl.setVerticalSpacing(12)
+        gl.setColumnStretch(1, 1)
+        gl.setColumnStretch(3, 1)
 
         def lbl(text):
             lab = BodyLabel(text)
-            lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)   # 标签右对齐 + 垂直居中
+            lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             return lab
 
         def fixed(w):
-            """统一输入控件尺寸：宽 280 / 高 32。"""
-            w.setFixedWidth(280)
-            w.setFixedHeight(32)
+            w.setMinimumWidth(130)
+            w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            w.setFixedHeight(34)
             return w
 
         def file_picker_row(btn, clear_tip, on_clear):
-            """文件选择按钮 + 清空按钮组合（宽度总计 280，与下拉对齐）。"""
             wrap = QWidget()
-            wrap.setFixedWidth(280)
-            wrap.setFixedHeight(32)
+            wrap.setMinimumWidth(130)
+            wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            wrap.setFixedHeight(34)
             hb = QHBoxLayout(wrap)
             hb.setContentsMargins(0, 0, 0, 0)
             hb.setSpacing(6)
-            btn.setFixedHeight(32)
+            btn.setFixedHeight(34)
             clr = TransparentPushButton("清空")
-            clr.setFixedHeight(32)
+            clr.setFixedHeight(34)
             clr.setToolTip(clear_tip)
             clr.clicked.connect(on_clear)
             hb.addWidget(btn, 1)
@@ -320,94 +325,55 @@ class MainWindow(FluentWindow):
 
     # ---------------- ② 设备连接页 + ③ 功能页
     def _build_body(self):
-        # ---- 设备概览（TableWidget，无边框/无网格/融入卡片，替代散落 QLabel）
+        # ---- 设备概览（3×3 工程遥测 KPI 卡片网格，取代平铺双列表格）
         self.overview_card = Card("设备概览")
         pv = self.overview_card.body
-        pv.setContentsMargins(4, 4, 4, 4)
-        pv.setSpacing(12)
+        pv.setContentsMargins(2, 2, 2, 2)
+        pv.setSpacing(10)
 
-        self.tree_info = TableWidget(0, 2)
-        self.tree_info.setObjectName("infoTable")
-        self.tree_info.setBorderVisible(False)          # 隐藏外边框
-        self.tree_info.setBorderRadius(0)
-        self.tree_info.setShowGrid(False)               # 隐藏内部网格线
-        self.tree_info.setAlternatingRowColors(False)   # 背景融入卡片
-        self.tree_info.verticalHeader().setVisible(False)  # 隐藏垂直表头
-        self.tree_info.setHorizontalHeaderLabels(["属性", "值"])
-        self.tree_info.horizontalHeader().setVisible(False)  # 隐藏水平表头（纯键值对）
-        self.tree_info.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.tree_info.setSelectionMode(QAbstractItemView.NoSelection)
-        self.tree_info.setMinimumHeight(len(_INFO_FIELDS) * 22 + 4)
-        # 行高保持舒适固定值（不强行 Stretch 拉高）：8 行 × ~22px ≈ 卡片紧凑。
-        # 视口剩余空间作为页面背景留在卡片下方（标准设置页样式），不塞进行里
-        # （否则行高 70px+ 视觉空旷）也不撑大卡片内部（否则卡内一片空白）。
-        self.tree_info.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.tree_info.setColumnWidth(0, 120)           # 键列固定宽
-        self.tree_info.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
         self.kv = {}
-        for key, label in _INFO_FIELDS:
-            row = self.tree_info.rowCount()
-            self.tree_info.insertRow(row)
-            k = QTableWidgetItem(label)
-            k.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)   # 键右对齐
-            v = QTableWidgetItem("—")
-            v.setFont(QFont(theme.FONT_MONO, 11))
-            v.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)    # 值左对齐
-            self.tree_info.setItem(row, 0, k)
-            self.tree_info.setItem(row, 1, v)
-            self.kv[key] = v
-        pv.addWidget(self.tree_info)
-
-        # 全局进度行（ProgressBar + 状态文案 + 百分比）——放进常驻状态区，
-        # 跨页可见。原先建在"设备概览"卡里，只有首页能看到，切到备份/GPT/
-        # 分区页就丢失进度反馈。这里只构建控件并暂存 self.progress_row，
-        # 由 _wrap_right_area 插入全局 content 布局（状态条之下、页面区之上）。
-        self.progress_row = QWidget()
-        prow = QHBoxLayout(self.progress_row)
-        prow.setContentsMargins(0, 0, 0, 0)
-        prow.setSpacing(12)
-        self.lbl_op = CaptionLabel("就绪")
-        self.progress = ProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.lbl_pct = CaptionLabel("0%")
-        self.lbl_pct.setFont(QFont(theme.FONT_MONO, 11))
-        prow.addWidget(self.lbl_op)
-        prow.addWidget(self.progress, 1)
-        prow.addWidget(self.lbl_pct)
+        for idx, (key, label) in enumerate(_INFO_FIELDS):
+            tile = QFrame()
+            tile.setObjectName("telemetryTile")
+            tv = QVBoxLayout(tile)
+            tv.setContentsMargins(12, 9, 12, 9)
+            tv.setSpacing(4)
+            cap = CaptionLabel(label)
+            cap.setWordWrap(True)
+            val = BodyLabel("—")
+            val.setFont(QFont(theme.FONT_MONO, 10))
+            val.setWordWrap(True)
+            val.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            val.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            tv.addWidget(cap)
+            tv.addWidget(val)
+            r, c = divmod(idx, 3)
+            grid.addWidget(tile, r, c)
+            grid.setColumnStretch(c, 1)
+            self.kv[key] = val
+        pv.addLayout(grid)
 
         # ---- 日志面板（右侧，可折叠）
         self.log_panel = self._build_log_card()
 
-        # ---- 常驻连接状态条（纤细一行：状态点 + 连接 + 日志 + 主题）
+        # ---- 常驻连接状态条（状态胶囊 + 版本 + 进度条 + 日志开关 + 主按钮）
         conn_bar = self._build_conn_bar()
 
-        # ---- "设备连接"页：收纳连接设置 + 设备概览（从常驻区抽出）
-        #      主内容区用 SmoothScrollArea 包裹，内部 QVBoxLayout 卡片间距 16px
+        # ---- "设备连接"页：精简提示横幅 + 联机预设与引导配置 + 设备概览
         self.tab_device = QWidget()
         dv = QVBoxLayout(self.tab_device)
         dv.setContentsMargins(0, 0, 0, 0)
-        dv.setSpacing(16)                     # 卡片间距 16px
-        # 平台 USB 标签（HintCard 文案要用；提前算，_build_conn_settings 复用同值）
+        dv.setSpacing(14)
         self._usb_label = "WinUSB" if os.name == "nt" else "USB(libusb)"
-        # 连接方式说明（持久 HintCard，替代散落长文本）
         dv.addWidget(HintCard(
-            "全自动识别端口，无需手动指定：默认 %s 模式通过 libusb 自动握手；"
-            "COM 串口模式始终传入 DETECT，点击「读取分区表」后立即预启动会话并以 15ms "
-            "高频轮询自动捕获新接入的 MediaTek/OPPO 串口，并在「可用端口」显示实际连上的设备。\n\n"
-            "如需使用 kamakiri2 等底层 USB exploit 救砖，请务必使用 %s 模式"
-            "（COM 串口无 USB 控制传输通道，仅适用于自带适配 DA 的 Preloader/BROM 握手）。"
-            % (self._usb_label, self._usb_label),
+            "全自动捕获端口（15ms 高频轮询 DETECT），无需手动指定 COM 口；救砖 exploit 请选 %s 模式。"
+            % self._usb_label,
             level="info"))
         dv.addWidget(self._build_conn_settings())
-        # 概览卡保持紧凑自然高度（不设 stretch 填满视口）：8 行表格行高舒适，
-        # 卡片下方留白是页面背景（标准设置页样式）——不塞进行里（行会 70px+ 空旷）、
-        # 不撑大卡片内部（卡内一片空白），三者权衡后这版最自然。
         dv.addWidget(self.overview_card)
-        # 关键：末尾加弹性占位。否则 dv（在 setWidgetResizable 的滚动区里被拉到
-        # 整个视口高）会把多余高度均分给三张卡片（它们纵向可生长），导致 HintCard
-        # 等被撑高、文字上下大留白。加 stretch 让多余空间全被底部吸收，卡片保持
-        # 自然高度、顶对齐；内容超出视口时仍正常滚动。
         dv.addStretch(1)
         dev_scroll = transparent_scroll(SmoothScrollArea())
         dev_scroll.setWidget(self.tab_device)
@@ -415,7 +381,7 @@ class MainWindow(FluentWindow):
         dev_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         dev_page = QWidget()
         dp = QVBoxLayout(dev_page)
-        dp.setContentsMargins(16, 16, 16, 16)
+        dp.setContentsMargins(16, 12, 16, 16)
         dp.addWidget(dev_scroll)
         self._add_page(dev_page, FluentIcon.POWER_BUTTON, "设备连接")
 
@@ -435,8 +401,25 @@ class MainWindow(FluentWindow):
         self.tab_payload = PayloadPage(self)
         self._add_page(self.tab_payload, FluentIcon.DOWNLOAD, "payload 解包")
 
-        # ---- 布局手术：右侧区 = [状态条, 分屏(页面区 | 日志面板)]。
-        #      概览/连接设置已移入"设备连接"页，常驻区只剩纤细状态条。
+        # 侧栏页脚：主题切换 + 手动检查更新（对齐 Stitch 侧栏底部）
+        self.btn_theme = self.navigationInterface.addItem(
+            "theme_toggle",
+            FluentIcon.BRUSH,
+            "切换亮色" if theme.MODE == "dark" else "切换暗色",
+            onClick=self.toggle_theme,
+            selectable=False,
+            position=NavigationItemPosition.BOTTOM,
+        )
+        self.btn_update = self.navigationInterface.addItem(
+            "check_update",
+            FluentIcon.UPDATE,
+            "检查更新",
+            onClick=self.check_updates,
+            selectable=False,
+            position=NavigationItemPosition.BOTTOM,
+        )
+
+        # ---- 布局手术：右侧区 = [状态条, 分屏(页面区 | 日志面板)]
         self._wrap_right_area(conn_bar)
 
     def _add_page(self, page, icon, title):
@@ -477,11 +460,9 @@ class MainWindow(FluentWindow):
         self._log_open = True
 
         content = QVBoxLayout()
-        content.setContentsMargins(16, 56, 16, 16)   # top 避开浮层标题栏(48px)
-        content.setSpacing(16)                        # 状态条与内容区间距 16px
+        content.setContentsMargins(16, 50, 16, 16)   # top 避开浮层标题栏
+        content.setSpacing(12)
         content.addWidget(conn_bar)
-        # 全局进度行：跨页常驻（原先在"设备概览"卡里，只有首页可见）
-        content.addWidget(self.progress_row)
         content.addWidget(self.splitter, 1)
         right.addLayout(content)
 
@@ -493,9 +474,9 @@ class MainWindow(FluentWindow):
         self._log_open = show
         self.log_panel.setVisible(True)   # 始终可见，靠宽度 0 折叠
         if show:
-            self.splitter.setSizes([880, 300])
+            self.splitter.setSizes([740, 290])
         else:
-            self.splitter.setSizes([1180, 0])
+            self.splitter.setSizes([1030, 0])
         self.btn_log.setText("隐藏日志" if show else "显示日志")
 
     def _toggle_log_panel(self):
@@ -919,7 +900,16 @@ class MainWindow(FluentWindow):
             if hasattr(self, "txt_port"):
                 self.txt_port.setText("已获取：%s" % val)
         if key in self.kv:
-            self.kv[key].setText(val)   # kv 存的是值列 QTableWidgetItem
+            lbl = self.kv[key]
+            lbl.setText(val)
+            low = val.lower()
+            if key == "port" and val and val != "—":
+                lbl.setStyleSheet("color: #34d399; font-weight: 600;")
+            elif key in ("sbc", "daa"):
+                if "disabled" in low or "false" in low or "bypassed" in low or "off" in low:
+                    lbl.setStyleSheet("color: #34d399; font-weight: 600;")
+                elif "enabled" in low or "true" in low:
+                    lbl.setStyleSheet("color: #f59e0b; font-weight: 600;")
 
     def on_done(self, rc, timed_out, cb=None):
         self.busy = False
@@ -1060,7 +1050,20 @@ class MainWindow(FluentWindow):
         if not text:
             return
         try:
-            self.log.insertPlainText(text if text.endswith("\n") else text)
+            cur = self.log.textCursor()
+            cur.movePosition(QTextCursor.End)
+            for line in text.splitlines(keepends=True):
+                fmt = QTextCharFormat()
+                if any(k in line for k in ("[错误]", "[失败]", "[中止]", "[LIB]", "ERROR", "Error", "NAK")):
+                    fmt.setForeground(QColor("#f87171"))
+                elif any(k in line for k in ("[OK]", "[完成]", "[SELFTEST]", "Successfully", "accepted")):
+                    fmt.setForeground(QColor("#34d399"))
+                elif any(k in line for k in ("[USB]", "[DAXML]", "[server]", "DAXML")):
+                    fmt.setForeground(QColor("#f59e0b"))
+                elif any(k in line for k in ("[INFO]", "[端口]", "[预设]", "[主题]")):
+                    fmt.setForeground(QColor("#60a5fa"))
+                cur.insertText(line, fmt)
+            self.log.setTextCursor(cur)
             self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
         except Exception:
             pass
