@@ -36,7 +36,7 @@ from .fluent import (
 from .state import AppState, StateMachine
 from .worker import MtkServerSession
 from .pages.partitions import PartitionPage
-from .pages.tools import ToolsPage, AdvancedRebootPage
+from .pages.tools import ToolsPage, AdvancedRebootPage, AdvancedFeaturesPage
 from .pages.gpt_page import GptPage
 from .pages.backup_page import BackupPage
 from .pages.super_page import SuperPage
@@ -389,6 +389,7 @@ class MainWindow(FluentWindow):
         self.tab_part = PartitionPage(self)
         self.tab_tools = ToolsPage(self)
         self.tab_reboot = AdvancedRebootPage(self)
+        self.tab_features = AdvancedFeaturesPage(self)
         self.tab_gpt = GptPage(self)
         self.tab_backup = BackupPage(self)
         self.tab_super = SuperPage(self)
@@ -396,6 +397,7 @@ class MainWindow(FluentWindow):
         self._add_page(self.tab_part, FluentIcon.GLOBE, "分区表")
         self._add_page(self.tab_tools, FluentIcon.DEVELOPER_TOOLS, "常用操作")
         self._add_page(self.tab_reboot, FluentIcon.SEND, "高级重启")
+        self._add_page(self.tab_features, FluentIcon.SETTING, "高级功能")
         self._add_page(self.tab_gpt, FluentIcon.EDIT, "GPT 重建")
         self._add_page(self.tab_backup, FluentIcon.SYNC, "备份恢复")
         self._add_page(self.tab_super, FluentIcon.LABEL, "Super 重组")
@@ -526,7 +528,8 @@ class MainWindow(FluentWindow):
                                    "write", "erase", "reset"})
         self.btn_connect.setText("停止" if state is AppState.WORKING else "读取分区表")
         self.btn_connect.setEnabled(True)
-        for page in (self.tab_part, self.tab_tools, self.tab_reboot, self.tab_gpt,
+        for page in (self.tab_part, self.tab_tools, self.tab_reboot,
+                     self.tab_features, self.tab_gpt,
                      self.tab_backup, self.tab_super, self.tab_flash,
                      self.tab_payload):
             page.set_enabled(allowed)

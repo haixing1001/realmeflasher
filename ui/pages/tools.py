@@ -205,3 +205,92 @@ class AdvancedRebootPage(QWidget):
         ok = "reset" in allowed
         for b in self._buttons:
             b.setEnabled(ok)
+
+
+class AdvancedFeaturesPage(QWidget):
+    """高级功能页：解锁BL / 上锁BL / LK补丁（安全敏感操作集中在此）。
+
+    解锁/上锁走 mtkclient 的 `da secfg <unlock|lock>`（V6 XML DA 会话），
+    即 Alderbridge 逆向出来的 SecCfgV4 改 lock_state + reseal 流程。
+    """
+
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        self._buttons = []
+        self._build()
+
+    def _build(self):
+        v = QVBoxLayout(self)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(16)
+
+        v.addWidget(HintCard(
+            " Bootloader 解锁/上锁会改写设备安全配置（SecCfg），属高风险操作，仅限自有设备。"
+            "解锁通常会清除用户数据；上锁后无法再刷入未签名镜像。"
+            "操作前请确保已备份 IMEI/NVRAM 与用户数据，并保持 USB 连接稳定。",
+            level="warning"))
+
+        panel = Card("Bootloader 状态")
+        grid = QGridLayout()
+        panel.body.addLayout(grid)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(15)
+        grid.setVerticalSpacing(12)
+
+        features = [
+            ("解锁 Bootloader", ["da", "seccfg", "unlock"],
+             "改 SecCfg lock_state=UNLOCK 并重封，放行未签名镜像（通常会清空用户数据）", True),
+            ("上锁 Bootloader", ["da", "seccfg", "lock"],
+             "恢复 SecCfg 为 LOCK，重新启用启动校验（上锁后无法刷未签名镜像）", True),
+        ]
+        for i, (title_txt, args, desc, danger) in enumerate(features):
+            btn = PushButton(title_txt)
+            btn.setObjectName("danger" if danger else "")
+            btn.clicked.connect(lambda _=False, a=args, t=title_txt, d=desc:
+                                self._run(a, t, d))
+            grid.addWidget(btn, i, 0)
+            self._buttons.append(btn)
+
+            desc_lbl = BodyLabel(desc)
+            desc_lbl.setWordWrap(True)
+            grid.addWidget(desc_lbl, i, 1)
+
+        grid.setColumnStretch(0, 0)
+        grid.setColumnStretch(1, 1)
+        v.addWidget(panel)
+
+        # ---- LK 补丁：定义待补（历史会话细节未提供），先占位禁用，避免误操作
+        lkpanel = Card("LK 补丁")
+        lkgrid = QGridLayout()
+        lkpanel.body.addLayout(lkgrid)
+        lkgrid.setContentsMargins(0, 0, 0, 0)
+        self.btn_lk_patch = PushButton("LK 补丁（待定义）")
+        self.btn_lk_patch.setEnabled(False)
+        lkgrid.addWidget(self.btn_lk_patch, 0, 0)
+        lkdesc = BodyLabel("待补充具体逻辑：改 lk_a/lk_b 哪些字节/偏移，或复刻 Alderbridge huawei_lk_patch。")
+        lkdesc.setWordWrap(True)
+        lkgrid.addWidget(lkdesc, 0, 1)
+        lkgrid.setColumnStretch(0, 0)
+        lkgrid.setColumnStretch(1, 1)
+        v.addWidget(lkpanel)
+
+        v.addStretch(1)
+
+    def _run(self, args, title, desc):
+        if not self._confirm(
+                "确认执行：%s" % title,
+                "%s\n\n此操作会改写设备安全配置，可能导致数据丢失或设备无法启动。\n"
+                "仅限自有设备，且已备份 NVRAM/IMEI/用户数据。\n确定继续吗？" % desc):
+            return
+        self.main.run_command(args, kind="write", label=title)
+
+    def _confirm(self, title, text):
+        return confirm(self, title, text, yes="确认执行", cancel="取消")
+
+    def set_enabled(self, allowed):
+        ok = "reset" in allowed
+        for b in self._buttons:
+            b.setEnabled(ok)
+        # LK 补丁未定义，始终禁用
+        self.btn_lk_patch.setEnabled(False)
