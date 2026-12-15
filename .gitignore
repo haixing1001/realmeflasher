@@ -15,7 +15,7 @@ venv/
 build/
 dist/
 build_*/
-dist_/
+dist_*/
 # DA 实验产物（orig / 无 hash 补丁版），不进版本库
 *.bin.orig
 *.bin.patched_nohash
