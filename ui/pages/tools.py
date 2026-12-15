@@ -295,6 +295,11 @@ class AdvancedFeaturesPage(QWidget):
         self.main.append_log("[高级功能] 确认，提交命令：%s\n" % " ".join(args))
         self.main.run_command(args, kind="write", label=title)
 
+    def _confirm(self, title, text):
+        # 用主窗口作 parent：本页嵌在 stackedWidget，若传 self 可能在弹窗定位时
+        # 取到未显示的父窗导致 exec_() 不显示。主窗口是已显示顶层，Modal 框必可见。
+        return confirm(self.main, title, text, yes="确认执行", cancel="取消")
+
     def _do_lk_patch(self):
         """选 LK 镜像 → 内嵌 lkpatcher 打补丁 → 输出到 data/read（离线，不碰设备）。"""
         src, _ = QFileDialog.getOpenFileName(
