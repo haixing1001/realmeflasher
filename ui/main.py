@@ -65,6 +65,12 @@ class MainWindow(FluentWindow):
 
     def __init__(self):
         super().__init__()
+        # 导航栏默认展开宽度 322px 偏宽，收窄到 210px（图标+文字仍完整显示，
+        # 给内容区让出更多空间）。必须在导航项 addItem 之前设置。
+        try:
+            self.navigationInterface.panel.setExpandWidth(210)
+        except Exception:
+            pass
         self.setWindowTitle("iMTKFlasher %s" % updater.local_version_display())
         self.resize(1180, 820)
         self.setMinimumSize(980, 640)
