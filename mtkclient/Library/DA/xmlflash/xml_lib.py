@@ -115,7 +115,21 @@ class DAXML(metaclass=LogBase):
             if is_serial:
                 hdr = self.usbread(12, maxtimeout=5000)
                 if len(hdr) != 12:
-                    self.error("xread: Wrong length")
+                    raw = bytes(hdr)
+                    # OPPO/一加 DA 在 allinone/auth 交换之后常会吐一截非帧文本尾巴
+                    # ("OK"/"error,in diag mode,...")，被当成 12 字节帧头读就会
+                    # Wrong length，进而让 get_dev_info 拿不到 rnd、回落 diag-mode。
+                    # 这类尾巴不是合法 XML 帧：直接丢弃并继续等真正的帧，避免污染
+                    # 下一次交换；同时把原始字节打进日志，便于确认尾巴内容。
+                    if raw:
+                        try:
+                            txt = raw.rstrip(b"\x00").decode("utf-8")
+                            if txt and not txt.startswith("<"):
+                                self.debug("xread: skip non-frame tail %d bytes: %r" % (len(raw), txt))
+                                continue
+                        except UnicodeDecodeError:
+                            pass
+                    self.error("xread: Wrong length (got %d: %s)" % (len(raw), raw.hex()))
                     return -1, -1
             else:
                 hdr = self.usbread()
@@ -124,7 +138,7 @@ class DAXML(metaclass=LogBase):
                     return -1, -1
             magic = int.from_bytes(hdr[:4],'little')
             if magic != 0xFEEEEEEF:
-                self.error("xread: Wrong magic")
+                self.error("xread: Wrong magic (got %s)" % bytes(hdr).hex())
                 return -1, -1
             datatype = int.from_bytes(hdr[4:8],'little')
             length = int.from_bytes(hdr[8:0xC],'little')
@@ -132,7 +146,7 @@ class DAXML(metaclass=LogBase):
                 if is_serial:
                     prio_hdr = self.usbread(4, maxtimeout=5000)
                     if len(prio_hdr) != 4:
-                        self.error("xread: Wrong length")
+                        self.error("xread: Wrong length (prio got %d: %s)" % (len(prio_hdr), bytes(prio_hdr).hex()))
                         return -1, -1
                     priority = int.from_bytes(prio_hdr, 'little')
                 else:
@@ -202,6 +216,8 @@ class DAXML(metaclass=LogBase):
     def send_command(self, xmldata, noack: bool = False):
         if self.xsend(data=xmldata):
             result = self.get_response()
+            if getattr(self, "_sla_trace", False):
+                self.info("SLA trace: send_command get_response -> %r" % (result,))
             if result == "OK":
                 if noack:
                     return True
@@ -610,8 +626,10 @@ class DAXML(metaclass=LogBase):
             self.error("No download data received. Aborting.")
             return False
 
-    def boot_to(self, addr, data, display=True, timeout=0.5):
-        result = self.send_command(self.cmd.cmd_boot_to(at_addr=addr, jmp_addr=addr, length=len(data)))
+    def boot_to(self, addr, data, display=True, timeout=0.5, host_offset=0x7fe83c09a04c):
+        # host_offset 可覆盖：Alderbridge 私有 loader 用 MEM://0x0:0xa9f4
+        result = self.send_command(self.cmd.cmd_boot_to(at_addr=addr, jmp_addr=addr,
+                                                        host_offset=host_offset, length=len(data)))
         if type(result) is DwnFile:
             self.info("Uploading stage 2...")
             if self.upload(result, data):
@@ -683,6 +701,24 @@ class DAXML(metaclass=LogBase):
                 self.info("Successfully booted to stage 2")
                 self.setup_hw_init()
                 self.change_usb_speed()
+
+                # ---- Alderbridge 私有授权（OPPO exynos loader）----
+                # 真机抓帧证明：Alderbridge 发原厂 DA，随后用 allinone(exynos)
+                # + ext loader + C911/C912 完成私有授权，之后直接可读写分区。
+                # 该路径完全绕开标准 SLA 的 diag-mode fallback（那会把设备带进
+                # diag-mode，导致 printgpt 报 0xc0010001）。成功则跳过标准 SLA。
+                try:
+                    if self.oplus_bypass_via_ext_loader():
+                        self.info("[ald] 私有授权成功，跳过标准 SLA / diag-mode / xmlft.patch")
+                        try:
+                            self.check_lifecycle()
+                        except Exception:
+                            pass
+                        return True
+                except Exception as _e:
+                    import traceback as _tb
+                    self.error("[ald] 私有授权异常，回落标准 SLA:\n" + _tb.format_exc())
+
                 self._sla_diag_hooks()
                 res = self.check_sla()
                 if isinstance(res, bool):
@@ -812,28 +848,40 @@ class DAXML(metaclass=LogBase):
 
     def get_dev_info(self):
         content = {}
-        if self.send_command(self.cmd.cmd_get_dev_info(), noack=True):
-            cmd, result = self.get_command_result()
-            if not isinstance(result, UpFile):
-                return False
-            data = self.download(result)
-            # CMD:END
-            scmd, sresult = self.get_command_result()
-            self.ack()
-            if sresult == "OK":
-                if b"rnd" in data:
-                    content["rnd"] = bytes.fromhex(get_field(data, "rnd"))
-                if b"hrid" in data:
-                    content["hrid"] = bytes.fromhex(get_field(data, "hrid"))
-                if b"socid" in data:
-                    content["socid"] = bytes.fromhex(get_field(data, "socid"))
+        self._sla_trace = True
+        try:
+            sent = self.send_command(self.cmd.cmd_get_dev_info(), noack=True)
+        finally:
+            self._sla_trace = False
+        self.info("SLA: get_dev_info send_command -> %r" % (sent,))
+        if sent is not True:
+            self.error("SLA: get_dev_info 命令未被接受，DA 可能不支持 SECURITY-GET-DEV-FW-INFO")
+            return content
+        cmd, result = self.get_command_result()
+        self.info("SLA: get_dev_info cmd=%r result_type=%s" % (cmd, type(result).__name__))
+        if not isinstance(result, UpFile):
+            return False
+        data = self.download(result)
+        self.info("SLA: get_dev_info download len=%s head=%r" % (
+            len(data) if isinstance(data, (bytes, bytearray)) else -1,
+            bytes(data[:160]) if isinstance(data, (bytes, bytearray)) else data))
+        # CMD:END
+        scmd, sresult = self.get_command_result()
+        self.ack()
+        if sresult == "OK":
+            if isinstance(data, (bytes, bytearray)) and b"rnd" in data:
+                content["rnd"] = bytes.fromhex(get_field(data, "rnd"))
+            if isinstance(data, (bytes, bytearray)) and b"hrid" in data:
+                content["hrid"] = bytes.fromhex(get_field(data, "hrid"))
+            if isinstance(data, (bytes, bytearray)) and b"socid" in data:
+                content["socid"] = bytes.fromhex(get_field(data, "socid"))
                 tcmd, tresult = self.get_command_result()
                 if tresult == "START":
                     return content
         return content
 
-    def get_hw_info(self):
-        self.send_command(self.cmd.cmd_get_hw_info(), noack=True)
+    def get_hw_info(self, host_mem_offset=0x7fe83c138700):
+        self.send_command(self.cmd.cmd_get_hw_info(host_mem_offset=host_mem_offset), noack=True)
         cmd, result = self.get_command_result()
         if not isinstance(result, UpFile):
             return False
@@ -981,13 +1029,23 @@ class DAXML(metaclass=LogBase):
 
         count = 0
         deadline = _t.monotonic() + seconds
+        is_serial = getattr(self.mtk.port.cdc, "is_serial", False)
         while _t.monotonic() < deadline and count < limit:
             try:
-                if not self.get_response():
-                    break
+                if is_serial:
+                    # 不能直接走 get_response()/xread()：那俩遇到非帧尾巴会返回
+                    # (-1,-1)/"" 并让调用方 break，尾巴仍留在串口缓冲里。
+                    # 这里按原始字节排空，直到静默或到达 deadline。
+                    chunk = self.usbread(None, maxtimeout=50)
+                else:
+                    chunk = self.usbread()
+                if not chunk:
+                    _t.sleep(0.02)
+                    continue
+                count += 1
+                self.debug("SLA: drain raw %d bytes: %s" % (len(chunk), bytes(chunk).hex()))
             except Exception:
                 break
-            count += 1
         if count:
             self.info("SLA: 前置排空 %d 帧" % count)
         return count
@@ -1049,6 +1107,193 @@ class DAXML(metaclass=LogBase):
             "SLA: 已挂上 diag-mode 载荷替换；等 allinone + dev_info 之后的 handle_sla 生效"
         )
         return False
+
+    # ------------------------------------------------------------------
+    # Alderbridge 私有授权流程（OPPO MT6989 / exynos loader）
+    # 依据：brom_capture/tx.bin + rx.bin 真机抓帧，stage2 起来后的真实帧序
+    # ------------------------------------------------------------------
+    def _ald_payload_path(self, filename):
+        """在源码树 / PyInstaller _internal 下定位私有 payload。"""
+        roots = []
+        try:
+            roots.append(self.pathconfig.get_payloads_path())
+        except Exception:
+            pass
+        if getattr(sys, "frozen", False):
+            roots.append(os.path.join(getattr(sys, "_MEIPASS", ""), "mtkclient", "payloads"))
+        roots.append(os.path.abspath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "payloads")))
+        for root in roots:
+            p = os.path.abspath(os.path.join(root, filename))
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def _ald_allinone_upload(self, data, display=True):
+        """严格按 Alderbridge 抓帧上传 allinone(exynos) 签名。
+
+        抓帧 TX（0x149b4e 起）真实时序：
+          CMD:SECURITY-SET-ALLINONE-SIGNATURE source_file=exynos
+          <- OK
+          OK@4294967293        （十进制 = -3，exynos 内部分区特殊长度标记）
+          OK@0
+          <17092 字节 blob，单帧一次发完>
+          ERR, OK, OK          （对设备 CMD:END(ERR) 回 ERR，再两个 OK 收尾）
+
+        抓帧 RX：设备对 allinone 回 CMD:END result=ERR code=0xc0010001
+        （"Read host file failed"），即 allinone 校验本就失败；Alderbridge
+        用 ERR 确认后继续 GET-HW-INFO 依然成功。标准 upload() 发 OK@0x42c4
+        并期待 CMD:END=OK，读到 ERR 时状态错位 → 后续 GET-HW-INFO 0 字节超时。
+        """
+        result = self.send_command(self.cmd.cmd_security_set_allinone_signature(filename="exynos"))
+        if not isinstance(result, DwnFile):
+            self.error(f"[ald] allinone cmd 未返回 DwnFile: {result!r}")
+            return False
+        # 严格十进制 ACK（抓帧是 OK@4294967293 / OK@0，不是 hex）
+        self.ack_text("4294967293")
+        r1 = self.get_response()
+        self.info(f"[ald] allinone len-ack -> {r1!r}")
+        self.ack_text("0")
+        r2 = self.get_response()
+        self.info(f"[ald] allinone ack0 -> {r2!r}")
+        # 抓帧闭环验证：设备的 3 个 OK 分别回应 host 的 3 个 ACK
+        # (send_command的OK / OK@4294967293 / OK@0)。r1/r2 消费了后两个，
+        # send_command 只消费了 DOWNLOAD-FILE 本身没消费第1个OK。
+        # 所以这里要把残留的第1个OK读掉（不回，它只是对 OK@0 的应答），
+        # 否则残留 OK 被 blob 后的第一次读当成设备应答 → 后续 ERR 读不到 → got 0。
+        _tail = self.get_response()
+        self.info(f"[ald] allinone 残留OK: {_tail!r}")
+        # 单帧一次发完（抓帧 0x149c3c 是单个 17092 字节帧）
+        self.xsend(data)
+        # 关键（抓帧 TX 0x14df0c）：blob 后 host【主动】发 ERR，不是等设备 ERR。
+        # ALDERBRIDGE 抓帧 blob 后 host 序列是 ERR->OK->OK，设备才回
+        # CMD:END(ERR)->CMD:START。之前误以为要等设备发 ERR 再回，双方死锁 got 0。
+        self.xsend("ERR")
+        # 消费应答直到 CMD:START：设备会发 type2 日志(xread 自动跳过)、
+        # 可能的裸 ERR/OK、CMD:END、CMD:START。对 CMD:END 和 CMD:START 各回一个 OK。
+        empties = 0
+        for i in range(24):
+            raw = self.get_response()
+            self.info(f"[ald:allinone] resp{i}: {raw!r}")
+            if raw == "":
+                empties += 1
+                if empties >= 2:
+                    break
+                continue
+            empties = 0
+            if raw in ("ERR", "OK"):
+                continue            # 裸确认帧，host 已在 blob 后主动回过 ERR
+            if "CMD:END" in raw:
+                self.ack()          # 抓帧对 CMD:END(ERR) 回 OK
+                continue
+            if "CMD:START" in raw:
+                self.ack()
+                return True
+        self.warning("[ald:allinone] 未等到 CMD:START")
+        return False
+
+    def _ald_handshake(self, label, maxframes=24):
+        """消费 C911/C912 的 END/START 握手，容忍中间夹的裸数据帧。
+
+        Alderbridge 抓帧里 C911 的应答序列是
+          OK -> a4a3a2a1(4 字节裸帧) -> CMD:END -> CMD:START
+        标准 send_command() 的线性流程读不懂中间的裸帧，这里按 END/START
+        收敛；裸帧不单独回 ack（抓帧里 host 只回 2 个 OK，对应 END+START）。
+        """
+        for i in range(maxframes):
+            try:
+                cmd, result = self.get_command_result()
+            except Exception as e:
+                self.error(f"[ald:{label}] get_command_result 异常: {e}")
+                return False
+            shown = result[:120] if isinstance(result, str) else f"<{type(result).__name__}>"
+            self.info(f"[ald:{label}] frame{i}: cmd={cmd!r} result={shown!r}")
+            if cmd == "CMD:END":
+                self.ack()
+                continue
+            if cmd == "CMD:START":
+                # get_command_result() 内部已对 CMD:START 发过一次 ack，
+                # 这里绝不能再 ack。抓帧里每条私有命令后 host 只回 2 个 OK
+                # （一个对 END、一个对 START），多发会错位后续 C912/READ-FLASH 帧。
+                return True
+            # OK / 裸数据帧：抓帧显示 host 不单独回 ack，继续读
+        self.warning(f"[ald:{label}] 未在 {maxframes} 帧内等到 CMD:START")
+        return False
+
+    def oplus_bypass_via_ext_loader(self, display=True) -> bool:
+        """复刻 Alderbridge 私有授权流程，完全绕开标准 SLA / diag-mode。
+
+        真机抓帧 brom_capture/tx.bin 在 stage2 起来后的帧序：
+          CMD:NOTIFY-INIT-HW                                  (setup_hw_init 已发)
+          CMD:SECURITY-SET-ALLINONE-SIGNATURE source_file=exynos
+            -> 上传 oplus_allinone_42c4.bin   (0x42c4)
+          CMD:GET-HW-INFO target_file=MEM://0x0:0x200000
+          CMD:BOOT-TO at=0x68000000 jmp=0x68000000 MEM://0x0:0xa9f4
+            -> 上传 oplus_ext_loader_a9f4.bin
+          CMD:C911
+          CMD:C912 + 裸帧 01 00 00 00
+        之后 READ-FLASH / READ-PARTITION-TABLE 直接可用。
+
+        返回 True 表示设备已进入可读写分区状态，调用方应跳过标准 SLA。
+        """
+        allinone = self._ald_payload_path("oplus_allinone_42c4.bin")
+        loader = self._ald_payload_path("oplus_ext_loader_a9f4.bin")
+        if not allinone or not loader:
+            self.info("[ald] 私有 payload 缺失，跳过（走标准 SLA）")
+            return False
+        try:
+            with open(allinone, "rb") as f:
+                allinone_data = f.read()
+            with open(loader, "rb") as f:
+                loader_data = f.read()
+        except Exception as e:
+            self.error(f"[ald] 读取私有 payload 失败: {e}")
+            return False
+        self.info(f"[ald] 私有授权开始: allinone={len(allinone_data)}, loader={len(loader_data)}")
+
+        # 1) SECURITY-SET-ALLINONE-SIGNATURE source_file=exynos
+        # 严格按抓帧上传（十进制 OK@-3、单帧 blob、对 ERR 回 ERR）
+        if not self._ald_allinone_upload(allinone_data, display=display):
+            self.error("[ald] allinone(exynos) 上传失败")
+            return False
+        self.info("[ald] allinone(exynos) 上传完成")
+
+        # 2) GET-HW-INFO target_file=MEM://0x0:0x200000
+        # 不额外 drain：抓帧里 allinone 的 ERR/OK/OK 收尾后直接发 GET-HW-INFO
+        if not self.get_hw_info(host_mem_offset=0x0):
+            self.error("[ald] GET-HW-INFO 失败")
+            return False
+        self.info("[ald] GET-HW-INFO 完成")
+        self._sla_drain(0.1)
+
+        # 3) BOOT-TO 0x68000000 + ext loader
+        result = self.send_command(self.cmd.cmd_boot_to(
+            at_addr=0x68000000, jmp_addr=0x68000000,
+            host_offset=0x0, length=len(loader_data)))
+        if not isinstance(result, DwnFile):
+            self.error(f"[ald] BOOT-TO loader 未返回 DwnFile: {result!r}")
+            return False
+        self.info("[ald] 上传 ext loader ...")
+        if not self.upload(result=result, data=loader_data, display=display):
+            self.error("[ald] ext loader 上传失败")
+            return False
+        self.info("[ald] ext loader 上传完成")
+        self._sla_drain(0.1)
+
+        # 4) C911
+        self.xsend(self.cmd.create_cmd("C911"))
+        if not self._ald_handshake("C911"):
+            self.warning("[ald] C911 握手未收敛，继续尝试 C912")
+
+        # 5) C912 + 裸帧 01000000（抓帧 TX[0274]）
+        self.xsend(self.cmd.create_cmd("C912"))
+        self.xsend(b"\x01\x00\x00\x00")
+        if not self._ald_handshake("C912"):
+            self.error("[ald] C912 握手未收敛")
+            return False
+
+        self.info("[ald] 私有授权完成，设备应已允许读取分区")
+        return True
 
     def check_sla(self):
         """

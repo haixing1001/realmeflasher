@@ -113,6 +113,21 @@ class PartitionPage(QWidget):
         self.btn_reload.clicked.connect(self._reload)
         bar.addWidget(self.btn_reload)
 
+        # 分区表导出：GPT 二进制（gpt 命令）+ scatter XML（本地生成）。
+        # 都基于已读取的分区表，不需要额外握手；走持久 server 会话或直接本地写。
+        self.btn_export_gpt = PushButton("导出 GPT")
+        self.btn_export_gpt.clicked.connect(self._export_gpt)
+        bar.addWidget(self.btn_export_gpt)
+
+        self.btn_export_scatter = PushButton("导出 scatter")
+        self.btn_export_scatter.clicked.connect(self._export_scatter)
+        bar.addWidget(self.btn_export_scatter)
+
+        # 官方 YAML 格式 scatter（SP Flash Tool 可直接用），基于内置官方模板改写
+        self.btn_export_official = PushButton("导出官方 scatter")
+        self.btn_export_official.clicked.connect(self._export_official_scatter)
+        bar.addWidget(self.btn_export_official)
+
         # 自定义绝对地址读写（绕过 GPT，GPT 损坏时按物理偏移救数据/调试用）
         self.btn_raw = PushButton("自定义地址读写…")
         self.btn_raw.clicked.connect(self._raw_address)
@@ -254,6 +269,92 @@ class PartitionPage(QWidget):
 
     def _reload(self):
         self.main.toggle_connect()
+
+    # ---------------- 分区表导出：GPT 二进制 / scatter XML
+    def _export_dir(self):
+        """导出目录：优先用"输出目录"输入框，否则默认 data/read。"""
+        out = self.in_outdir.text().strip() or self._read_outdir()
+        config.ensure_dirs()
+        if not os.path.isdir(out):
+            os.makedirs(out, exist_ok=True)
+        return out
+
+    def _export_gpt(self):
+        """从设备导出 GPT：gpt <dir> 会写出 gpt.bin(主表) + gpt_backup.bin(备份表)。
+
+        走持久 server 会话（与 printgpt 同一个 DA 会话），不需要重新握手。
+        """
+        if not self.meta:
+            notify_warning(self, "提示", "请先连接设备读取分区表，再导出 GPT。")
+            return
+        out = self._export_dir()
+        self.main.append_log("[export] 导出 GPT 到 %s\n" % out)
+        self.main.run_command(["gpt", out], kind="read", label="导出 GPT")
+
+    def _export_scatter(self):
+        """从已读到的分区表生成标准 MTK scatter XML（纯本地，不碰设备）。
+
+        数据来自 printgpt 解析结果 self.meta（含 name/offset/size/type）与
+        main.device_meta（扇区大小/磁盘容量）。生成的 scatter 可被本工具
+        「GPT 重建 / scatter 刷写」页重新读取，也可给 SP Flash Tool 参考。
+        """
+        if not self.meta:
+            notify_warning(self, "提示", "请先连接设备读取分区表，再导出 scatter。")
+            return
+        from .. import scatter_export
+        out = self._export_dir()
+        dm = getattr(self.main, "device_meta", {}) or {}
+        sector = int(dm.get("sector_size") or 4096)
+        disk = int(dm.get("disk_size") or 0)
+        # 存储类型：从设备元数据推断，默认 ufs（本机 OPPO9300_2 是 UFS）
+        storage = dm.get("storage") or "ufs"
+        parts = list(self.meta.values())
+        path = os.path.join(out, "partition_table_scatter.xml")
+        try:
+            scatter_export.write_scatter(parts, path, storage, sector, disk)
+        except Exception as e:
+            notify_error(self, "导出 scatter 失败", str(e))
+            self.main.append_log("[export] scatter 失败: %s\n" % e)
+            return
+        self.main.append_log("[export] scatter 已写出 %s（%d 分区）\n"
+                             % (path, len(parts)))
+        notify_success(self, "导出成功",
+                       "scatter 已导出：\n%s\n共 %d 个分区。" % (path, len(parts)))
+
+    def _export_official_scatter(self):
+        """基于内置官方模板生成 YAML scatter（SP Flash Tool 可直接用）。
+
+        保留官方全部字段语义（file_name/op_type/region/preloader_a,b...），
+        只按真机容量改 userdata 大小 + 末尾 RESERVED 负偏移。
+        """
+        if not self.meta:
+            notify_warning(self, "提示", "请先连接设备读取分区表，再导出官方 scatter。")
+            return
+        from .. import official_scatter
+        tmpl = official_scatter.find_template()
+        if not tmpl:
+            notify_error(self, "缺少模板", "未找到内置官方 scatter 模板。")
+            return
+        dm = getattr(self.main, "device_meta", {}) or {}
+        disk = int(dm.get("disk_size") or 0)
+        storage = dm.get("storage") or "ufs"
+        if not disk:
+            notify_warning(self, "提示", "未读到磁盘容量，无法计算末尾分区偏移。请先重新读取分区表。")
+            return
+        out = self._export_dir()
+        parts = list(self.meta.values())
+        path = os.path.join(out, "%s_Android_scatter.txt" % (dm.get("chip") or "MT6989"))
+        try:
+            official_scatter.write_official_scatter(
+                tmpl, path, parts, disk, storage,
+                chip=dm.get("chip") or None, project=dm.get("project") or None)
+        except Exception as e:
+            notify_error(self, "导出官方 scatter 失败", str(e))
+            self.main.append_log("[export] 官方 scatter 失败: %s\n" % e)
+            return
+        self.main.append_log("[export] 官方 scatter 已写出 %s\n" % path)
+        notify_success(self, "导出成功",
+                       "官方 YAML scatter 已导出（SP Flash Tool 可用）：\n%s" % path)
 
     # ---------------- 快捷操作：直接对勾选分区执行
     def _sel_or_warn(self):

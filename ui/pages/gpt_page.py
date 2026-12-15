@@ -146,7 +146,7 @@ class GptPage(QWidget):
         r1.setSpacing(15)
         r1.addWidget(BodyLabel("scatter XML"))
         self.in_xml = LineEdit()
-        self.in_xml.setPlaceholderText("选择 MTxxxx_Android_scatter.xml")
+        self.in_xml.setPlaceholderText("选择 MTxxxx_Android_scatter.xml 或官方 .txt")
         self.in_xml.setFixedHeight(32)
         r1.addWidget(self.in_xml, 1)
         b_xml = PushButton("浏览…")
@@ -324,11 +324,12 @@ class GptPage(QWidget):
             return
 
         try:
-            from mtk_gpt import (parse_scatter, resolve_layout,
+            from mtk_gpt import (resolve_layout,
                                  read_existing_entries, build_entries_table,
                                  assemble_images, ENTRY_SIZE)
             from mtk_gpt.scatter import get_reserved_region_sizes
-            ents = parse_scatter(xml, storage)
+            from ..yaml_scatter_to_xml import parse_scatter_any
+            ents = parse_scatter_any(xml, storage)
             if not ents:
                 notify_warning(self, "提示",
                                "scatter 里没有 %s 段的分区。" % storage)
@@ -476,15 +477,16 @@ class GptPage(QWidget):
 
     def _browse_xml(self):
         _ok, f, _filt = theme.file_dialog(
-            self, "选择 scatter XML", mode="open",
-            name_filter="Scatter XML (*.xml);;All (*)")
+            self, "选择 scatter（XML 或官方 txt）", mode="open",
+            name_filter="Scatter (*.xml *.txt);;Scatter XML (*.xml);;All (*)")
         if f:
             self.in_xml.setText(f)
 
     def _generate(self):
         try:
-            from mtk_gpt import parse_scatter, resolve_layout, generate_gpt_images
+            from mtk_gpt import resolve_layout, generate_gpt_images
             from mtk_gpt.cli import parse_size
+            from ..yaml_scatter_to_xml import parse_scatter_any
         except Exception as e:
             notify_error(self, "加载失败", "无法加载 mtk_gpt 库：%s" % e)
             return
@@ -502,7 +504,7 @@ class GptPage(QWidget):
         sector = 4096 if storage == "ufs" else 512
 
         try:
-            ents = parse_scatter(xml, storage)
+            ents = parse_scatter_any(xml, storage)
             if not ents:
                 notify_warning(self, "提示",
                                     "scatter 里没有 %s 段的分区，请确认存储类型。"

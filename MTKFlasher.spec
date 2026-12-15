@@ -74,6 +74,8 @@ hiddenimports += collect_submodules("mtk_gpt")
 hiddenimports += collect_submodules("mtkclient")
 # GUI 侧动态 import
 hiddenimports += ["mtk"]
+# 分区表导出（scatter）：方法内相对导入，显式声明确保打包收录
+hiddenimports += ["ui.scatter_export", "ui.official_scatter", "ui.yaml_scatter_to_xml"]
 
 a = Analysis(
     ["main.py"],

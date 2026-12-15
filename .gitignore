@@ -14,6 +14,11 @@ venv/
 # ---- PyInstaller 打包产物（dist 是发布物、build 是中间缓存，都不进 git）----
 build/
 dist/
+build_*/
+dist_/
+# DA 实验产物（orig / 无 hash 补丁版），不进版本库
+*.bin.orig
+*.bin.patched_nohash
 *.spec.bak
 
 # ---- 运行时数据（程序在 exe/py 旁创建的可写目录，存备份/日志）----
