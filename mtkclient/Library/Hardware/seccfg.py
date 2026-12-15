@@ -67,8 +67,10 @@ class SecCfgV4(metaclass=LogBase):
         if _hash == dec_hash:
             self.hwtype = "SW"
         else:
-            # for unlock, we enforce sw for easier debugging
-            self.custom_sej_hw = None
+            # 优先用 DA 的 XML CUSTOMSEJ 命令做硬件 SEJ（由 DA 固件处理硬件访问，
+            # 稳定）；上游此处有 `self.custom_sej_hw = None` 调试残留，会强制跳过
+            # XML 路径、落到直接写 SEJ 寄存器——在 MT6989 等机型上会导致设备 USB
+            # 掉线（PermissionError 31）。此处保留 custom_sej_hw 不置空。
             if self.custom_sej_hw is not None:
                 # ddata = self.protect(self.hash)
                 """
