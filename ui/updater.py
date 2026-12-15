@@ -70,7 +70,10 @@ def resource_dir() -> str:
 
 
 def update_dir() -> str:
-    path = os.path.join(install_dir(), "data", "update")
+    # 更新临时文件夹放在软件根目录（exe 同级），不放在 data/ 下。
+    # 原因：data/ 是运行时可写目录，可能被用户清理/重置；且 robocopy 覆盖
+    # 安装目录时若 staging 在 data/ 内会与自身目录嵌套，导致复制/清理异常。
+    path = os.path.join(install_dir(), "update")
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -389,34 +392,69 @@ def extract_staging(zip_path: str, staging_dir: str) -> list[str]:
 
 
 def _write_apply_script(staging_dir: str, target_dir: str, launch_exe: str, pid: int) -> str:
-    """生成退出后替换安装目录并重启的批处理脚本（绝不删除 `data/` 或既有 DLL）。"""
+    """生成退出后替换安装目录并重启的批处理脚本（绝不删除 `data/` 或既有 DLL）。
+
+    诊断：全过程写到 update/apply.log，成功/失败各写一个标记文件，便于失败时定位。
+    注意 bat 内保持纯 ASCII，避免不同代码页下中文注释导致解析错乱。
+    """
     bat_path = os.path.join(update_dir(), "apply_update.bat")
+    log_path = os.path.join(update_dir(), "apply.log")
+    ok_flag = os.path.join(update_dir(), "APPLIED_OK")
+    fail_flag = os.path.join(update_dir(), "APPLIED_FAIL")
     lines = [
         "@echo off",
-        "setlocal",
+        "setlocal EnableExtensions",
         f'set "SRC={os.path.abspath(staging_dir)}"',
         f'set "DST={os.path.abspath(target_dir)}"',
         f'set "EXE={os.path.abspath(launch_exe)}"',
+        f'set "LOG={os.path.abspath(log_path)}"',
+        f'set "OKFLAG={os.path.abspath(ok_flag)}"',
+        f'set "FAILFLAG={os.path.abspath(fail_flag)}"',
         f"set PID={int(pid)}",
+        'set TRIES=0',
+        'echo apply script started > "%LOG%"',
+        'echo SRC=%SRC% >> "%LOG%"',
+        'echo DST=%DST% >> "%LOG%"',
+        'echo EXE=%EXE% >> "%LOG%"',
+        'echo PID=%PID% >> "%LOG%"',
         ":wait_pid",
         'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
-        "if not errorlevel 1 (",
-        "    timeout /t 1 /nobreak >nul",
-        "    goto wait_pid",
-        ")",
-        "rem /E /IS /IT 只覆盖更新包内出现的文件，保留 _internal 旧依赖和 data 目录",
-        'robocopy "%SRC%" "%DST%" /E /IS /IT /R:8 /W:1 >nul',
+        "if errorlevel 1 goto do_copy",
+        "set /A TRIES+=1",
+        "if %TRIES% GEQ 60 goto pid_timeout",
+        # timeout /t needs a console and fails under no-window/detached;
+        # ping-based delay works everywhere (approx 1s).
+        'ping -n 2 127.0.0.1 >nul 2>&1',
+        "goto wait_pid",
+        ":pid_timeout",
+        'echo WARN: pid %PID% still alive after 60s, continue anyway >> "%LOG%"',
+        ":do_copy",
+        'echo copy start >> "%LOG%"',
+        # /E /IS /IT: only overwrite files present in the package, keep other deps and data/.
+        'robocopy "%SRC%" "%DST%" /E /IS /IT /R:8 /W:1 >> "%LOG%" 2>&1',
         "set RC=%ERRORLEVEL%",
-        "if %RC% GEQ 8 (",
-        '    echo [iMTKFlasher] 更新复制失败，robocopy 退出码 %RC%。',
-        "    pause",
-        "    exit /b %RC%",
-        ")",
+        'echo robocopy rc=%RC% >> "%LOG%"',
+        "if %RC% GEQ 8 goto copy_fail",
+        'if exist "%FAILFLAG%" del "%FAILFLAG%" >nul 2>&1',
+        'echo ok > "%OKFLAG%"',
+        'echo copy ok, cleaning staging >> "%LOG%"',
         'rmdir /s /q "%SRC%" >nul 2>&1',
-        'if exist "%EXE%" start "" "%EXE%"',
+        'if exist "%EXE%" (',
+        '    echo launching EXE >> "%LOG%"',
+        '    start "" "%EXE%"',
+        ') else (',
+        '    echo WARN: EXE not found: %EXE% >> "%LOG%"',
+        ')',
+        'echo apply done >> "%LOG%"',
         'del "%~f0" >nul 2>&1',
+        "exit /b 0",
+        ":copy_fail",
+        'echo copy failed, rc=%RC% >> "%LOG%"',
+        'echo failed rc=%RC% > "%FAILFLAG%"',
+        'del "%~f0" >nul 2>&1',
+        "exit /b %RC%",
     ]
-    with open(bat_path, "w", encoding="mbcs", errors="replace") as handle:
+    with open(bat_path, "w", encoding="ascii", errors="replace") as handle:
         handle.write("\r\n".join(lines) + "\r\n")
     return bat_path
 
@@ -424,8 +462,10 @@ def _write_apply_script(staging_dir: str, target_dir: str, launch_exe: str, pid:
 def launch_apply_and_exit(staging_dir: str) -> None:
     """启动隐藏批处理脚本并在当前进程退出后应用更新。"""
     bat = _write_apply_script(staging_dir, install_dir(), exe_path(), os.getpid())
+    # 只用 CREATE_NO_WINDOW：DETACHED_PROCESS 会让 cmd 脱离控制台，导致
+    # tasklist/find/重定向等在该环境下行为异常，是"点了更新只退出不安装"的根因。
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
-        subprocess, "DETACHED_PROCESS", 0x00000008
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
     )
     subprocess.Popen(
         ["cmd.exe", "/c", bat],
