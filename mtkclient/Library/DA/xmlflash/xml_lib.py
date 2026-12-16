@@ -3,7 +3,9 @@
 # (c) B.Kerler 2018-2025 GPLv3 License
 import logging
 import os
+import re
 import sys
+import time
 from struct import pack, unpack
 from queue import Queue
 from threading import Thread
@@ -108,6 +110,10 @@ class DAXML(metaclass=LogBase):
             self.mtk.daloader.patch = True
         self.carbonara = Carbonara(self.mtk, loglevel)
         self.xmlft = XmlFlashExt(self.mtk, self, loglevel)
+        # Alderbridge 私有会话状态（RPMB C922/C912/C923 等定制命令）
+        self._ald_pending_lifetime_start = None
+        self._ald_pending_flow = None
+        self._ald_pending_download_flow = None
 
     def xread(self) -> Tuple[int,int]:
         is_serial = getattr(self.mtk.port.cdc, "is_serial", False)
@@ -282,6 +288,213 @@ class DAXML(metaclass=LogBase):
         if len(data) == length:
             return data
         return b""
+
+    # ------------------------------------------------------------------
+    # Alderbridge 同款私有 XML 会话原语（probe63-85 行为级真值）
+    #
+    # 线级格式：
+    #   帧头 = MAGIC(4) + 01 00 00 00 + length(u32 LE)，length 为 payload 字节数
+    #   XML 命令帧 = xml.encode() + b"\x00"（尾部 NUL 计入 length）
+    #   ack: b"OK\x00"(3B) / b"OK@0\x00"(5B) / b"OK@<十进制>\x00"
+    #   注意：与桌面版 ack()（str "OK\0" 再补 NUL → 4B）不同，定制命令按 oracle 3B
+    # 用途：C922 读 RPMB BL 解锁窗口 131072B；C912+C923 把 flag 写回 0。
+    # ------------------------------------------------------------------
+    def _ald_send_raw(self, data):
+        if isinstance(data, str):
+            data = data.encode("utf-8") + b"\x00"
+        return self.xsend(bytes(data))
+
+    def _ald_ack(self):
+        return self.xsend(b"OK\x00")
+
+    def _ald_ack0(self):
+        return self.xsend(b"OK@0\x00")
+
+    def _ald_ack_len(self, total: int):
+        return self.xsend(("OK@%d\x00" % int(total)).encode("utf-8"))
+
+    @staticmethod
+    def _ald_flow_text(payload) -> str:
+        if not payload:
+            return ""
+        try:
+            return bytes(payload).rstrip(b"\x00").decode("utf-8", errors="replace")
+        except Exception:
+            return ""
+
+    def _ald_read_flow(self, timeout=5.0, stage=""):
+        """读一帧 PROTOCOL_FLOW payload 原始字节；超时/非法帧返回 b''。"""
+        try:
+            res = self.xread()
+            if not res or len(res) != 2:
+                return b""
+            datatype, length = res
+            if datatype == -1 or not length or length <= 0:
+                return b""
+            if getattr(self.mtk.port.cdc, "is_serial", False):
+                data = self.usbread(length, maxtimeout=int(max(timeout, 0.5) * 1000))
+            else:
+                data = self.usbread(length)
+            return bytes(data) if data else b""
+        except Exception as e:
+            self.debug(f"[ald:flow] read_flow 异常 stage={stage}: {e}")
+            return b""
+
+    def _ald_lifetime_ack(self, end=False, stage="", timeout=6.0):
+        """CMD:START(end=False) / CMD:END(end=True) 生命周期握手。
+
+        probe85：_drain_to_cmd_start(hold_start=True) 存下的 START 帧会在下一次
+        _lifetime_ack(False) 直接消费（不再读 RX，回 OK\\0）。纯 OK 帧跳过（容错）。
+        """
+        if not end:
+            pending = getattr(self, "_ald_pending_lifetime_start", None)
+            if pending:
+                self._ald_pending_lifetime_start = None
+                self._ald_ack()
+                return True
+        marker = "<command>%s</command>" % ("CMD:END" if end else "CMD:START")
+        deadline = time.time() + float(timeout)
+        last = ""
+        while time.time() < deadline:
+            raw = self._ald_read_flow(timeout=max(0.5, deadline - time.time()), stage=stage)
+            if not raw:
+                continue
+            text = self._ald_flow_text(raw)
+            last = text
+            if marker in text:
+                self._ald_ack()
+                return True
+            if text == "OK" or text.startswith("OK@"):
+                continue
+        raise Exception("XML lifetime DA协议不匹配 (stage=%s, need=%s, got=%r)" % (stage, marker, last[:80]))
+
+    def _ald_read_post_cmd_response(self, optional=False, timeout=6.0):
+        """读定制命令的 post-cmd 应答。
+
+        OK / OK\\0 / OK@... → 返回 'ack'（不回 TX，probe85）；
+        XML（如 UPLOAD-FILE / DOWNLOAD-FILE）→ 存 _ald_pending_flow 并返回文本。
+        """
+        raw = self._ald_read_flow(timeout=timeout, stage="post-cmd")
+        if not raw:
+            if optional:
+                return None
+            raise Exception("post-cmd 无响应（%ss 超时）" % timeout)
+        text = self._ald_flow_text(raw)
+        if text == "OK" or text.startswith("OK@"):
+            return "ack"
+        if text.startswith("<"):
+            self._ald_pending_flow = text
+            return text
+        raise Exception("post-cmd 非法响应: %r" % text[:80])
+
+    def _ald_drain_to_cmd_start(self, stage="after custom", timeout=8.0, hold_start=True):
+        """读到 CMD:START 为止；END 回 OK\\0 继续，OK 帧跳过。
+
+        hold_start=True：不回 TX，把 START 文本存入 _ald_pending_lifetime_start，
+        由下一次 _lifetime_ack(False) 消费（probe85）；
+        hold_start=False：立即回 OK\\0（等价于普通命令 START 握手，会话回到静默态）。
+        """
+        deadline = time.time() + float(timeout)
+        last = ""
+        while time.time() < deadline:
+            raw = self._ald_read_flow(timeout=max(0.5, deadline - time.time()), stage=stage)
+            if not raw:
+                continue
+            text = self._ald_flow_text(raw)
+            last = text
+            if "<command>CMD:START</command>" in text:
+                if hold_start:
+                    self._ald_pending_lifetime_start = text
+                else:
+                    self._ald_ack()
+                return True
+            if "<command>CMD:END</command>" in text:
+                self._ald_ack()
+                continue
+            # OK / OK@ / 其它帧：跳过继续等 START
+        raise Exception("drain_to_cmd_start 超时 (stage=%s, got=%r)" % (stage, last[:80]))
+
+    def _ald_collect_upload_after_cmd(self, stage="", max_deliver=131072, first_flow=None):
+        """收集定制命令的 UPLOAD-FILE 数据（probe79/81 逐事件真值）。
+
+        序列：可选前导 OK（吞掉不回）→ XML UPLOAD-FILE（回 OK\\0）→ OK@0x<hex 总长>
+        （回 OK\\0）→ 每块 [RX OK → TX OK\\0 → RX data(packet_length) → TX OK\\0]。
+        末尾残留的 OK 帧不消费（由后续 _ald_lifetime_ack 跳过）。
+        """
+        text = first_flow or ""
+        if not text:
+            raw = self._ald_read_flow(timeout=10.0, stage=stage)
+            if not raw:
+                raise Exception("UPLOAD 无响应 (stage=%s)" % stage)
+            text = self._ald_flow_text(raw)
+            if text == "OK" or text.startswith("OK@"):
+                # 前导 post-cmd ack：吞掉不回 TX（probe81 A/B 行为一致）
+                raw = self._ald_read_flow(timeout=10.0, stage=stage)
+                text = self._ald_flow_text(raw)
+        if "<command>CMD:UPLOAD-FILE</command>" not in text:
+            raise Exception("UPLOAD 应答非法 (stage=%s): %r" % (stage, text[:80]))
+        m = re.search(r"<packet_length>\s*(0x[0-9A-Fa-f]+|\d+)\s*</packet_length>", text)
+        pkt = int(m.group(1), 0) if m else 0x1000
+        self._ald_ack()
+        # OK@<hex 总长>（probe78：必须带 0x 前缀的 hex）
+        raw = self._ald_read_flow(timeout=10.0, stage=stage)
+        text = self._ald_flow_text(raw)
+        if not (text.startswith("OK@0x") or text.startswith("OK@0X")):
+            raise Exception("UPLOAD 总长帧非法 (stage=%s): %r" % (stage, text[:80]))
+        total = int(text[3:], 16)   # 去掉 "OK@"，余 "0x20000"
+        if total > max_deliver:
+            total = max_deliver
+        self._ald_ack()
+        data = bytearray()
+        while len(data) < total:
+            raw = self._ald_read_flow(timeout=10.0, stage=stage)
+            if self._ald_flow_text(raw) != "OK":
+                raise Exception("UPLOAD 数据前 ack 非法 (stage=%s): %r" % (stage, self._ald_flow_text(raw)[:40]))
+            self._ald_ack()
+            raw = self._ald_read_flow(timeout=15.0, stage=stage)
+            if not raw:
+                raise Exception("UPLOAD 数据块超时 (stage=%s, got=%d/%d)" % (stage, len(data), total))
+            need = min(pkt, total - len(data))
+            data.extend(raw[:need])
+            self._ald_ack()
+        return bytes(data)
+
+    def _ald_download_file(self, data: bytes, first_resp=None):
+        """向 DA 下发数据（probe80 逐事件真值：DOWNLOAD-FILE 流程）。
+
+        序列：TX OK\\0(3B) → TX OK@<总字节十进制>\\0 → 每块
+        [RX OK → TX OK@0\\0(5B) → RX OK → TX chunk(packet_length)] → 末 RX OK。
+        """
+        if isinstance(first_resp, (bytes, bytearray)):
+            first_resp = self._ald_flow_text(first_resp)
+        text = first_resp or ""
+        if "<command>CMD:DOWNLOAD-FILE</command>" not in text:
+            raise Exception("DOWNLOAD异常: first_resp 不含 CMD:DOWNLOAD-FILE")
+        m = re.search(r"<packet_length>\s*(0x[0-9A-Fa-f]+|\d+)\s*</packet_length>", text)
+        if not m:
+            raise Exception("DOWNLOAD异常: 缺少 packet_length")
+        pkt = int(m.group(1), 0)
+        if pkt <= 0:
+            raise Exception("DOWNLOAD异常: packet_length=%r 非法" % m.group(1))
+        data = bytes(data)
+        self._ald_ack()
+        self._ald_ack_len(len(data))
+        pos = 0
+        while pos < len(data):
+            raw = self._ald_read_flow(timeout=8.0, stage="download")
+            if self._ald_flow_text(raw) != "OK":
+                raise Exception("DOWNLOAD 应答非法: %r" % self._ald_flow_text(raw)[:40])
+            self._ald_ack0()
+            raw = self._ald_read_flow(timeout=8.0, stage="download")
+            if self._ald_flow_text(raw) != "OK":
+                raise Exception("DOWNLOAD 块前 ack 非法: %r" % self._ald_flow_text(raw)[:40])
+            chunk = data[pos:pos + pkt]
+            self._ald_send_raw(chunk)
+            pos += len(chunk)
+        raw = self._ald_read_flow(timeout=8.0, stage="download")
+        if self._ald_flow_text(raw) != "OK":
+            raise Exception("DOWNLOAD 结束 ack 非法: %r" % self._ald_flow_text(raw)[:40])
+        return None
 
     def patch_da(self, da1, da2):
         da1sig_len = self.daconfig.da_loader.region[1].m_sig_len

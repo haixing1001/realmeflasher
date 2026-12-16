@@ -563,6 +563,7 @@ class DaHandler(metaclass=LogBase):
                         print(
                             f"Wrote {partfilename} to sector {str(rpartition.sector)} with " +
                             f"sector count {str(rpartition.sectors)}.")
+                        self._last_op_ok = True
                     else:
                         print(
                             f"Failed to write {partfilename} to sector {str(rpartition.sector)} with " +
@@ -1263,6 +1264,9 @@ class DaHandler(metaclass=LogBase):
         if mtk is None or mtk.daloader is None:
             self.error("Error on running da, aborting :(")
             sys.exit(1)
+        # 上一次命令是否以"写入已成功"收尾：设备写入后若自动重启导致端口掉线
+        # （PermissionError 13/31 / Cannot configure port），server 循环据此按成功处理。
+        self._last_op_ok = False
         if mtk.daloader.config.generatekeys and mtk.daloader.is_patched():
             mtk.daloader.keys()
         if cmd == "gpt":
@@ -1486,6 +1490,7 @@ class DaHandler(metaclass=LogBase):
                 v = mtk.daloader.seccfg(args.flag, critical=args.critical)
                 if v[0]:
                     self.info(v[1])
+                    self._last_op_ok = True
                 else:
                     self.error(v[1])
             elif subcmd == "nvitem":

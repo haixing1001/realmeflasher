@@ -3,6 +3,7 @@ import logging
 import os
 import sys
 import json
+import time
 from struct import unpack, pack
 from typing import Optional
 
@@ -1142,6 +1143,124 @@ class XmlFlashExt(metaclass=LogBase):
             self.error(f"[ald:C913] 异常: {e}")
             return -1, b""
 
+    # ---------------- RPMB BL unlock flag 写回（Alderbridge 同款 C922/C912/C923） ----------------
+    RPMB_BL_WINDOW_LEN = 131072
+    RPMB_BL_WINDOW_ARG = ("<arg><partition>0</partition><start_sector>0</start_sector>"
+                          "<sectors_count>512</sectors_count></arg>")
+    RPMB_BL_LAYOUT_OFF = 121856   # unpack <4I = (0, 1, 0, flag)
+    RPMB_BL_FLAG_OFF = 121868      # flag u32 LE，0=已解锁 1=锁定
+
+    def _ald_rpmb_read_bl_window(self):
+        """C922 读取 RPMB BL 窗口 131072B。返回 bytes。
+
+        线级（probe63/64）：
+          XML(CMD:C922, 196B 含尾 NUL) → post-cmd 应答(OK) → UPLOAD-FILE 收集
+          → CMD:END 回 OK\\0 → 等 CMD:START 回 OK\\0。
+        """
+        x = self.xflash
+        xml = x.cmd.create_cmd("C922", {"arg": ["<partition>0</partition><start_sector>0</start_sector>"
+                                                 "<sectors_count>512</sectors_count>"]})
+        raw = xml.encode("utf-8") + b"\x00"
+        self.debug(f"[ald:C922] XML len={len(raw)}")
+        if not x._ald_send_raw(raw):
+            raise Exception("C922 发送失败")
+        resp = x._ald_read_post_cmd_response(optional=False, timeout=6.0)
+        self.debug(f"[ald:C922] post-cmd resp={str(resp)[:80]!r}")
+        first_flow = resp if isinstance(resp, str) and "CMD:UPLOAD-FILE" in resp else None
+        buf = x._ald_collect_upload_after_cmd(stage="C922", max_deliver=self.RPMB_BL_WINDOW_LEN,
+                                              first_flow=first_flow)
+        x._ald_lifetime_ack(True, stage="custom cmd end", timeout=6.0)
+        x._ald_drain_to_cmd_start(stage="after custom", timeout=8.0, hold_start=False)
+        return bytes(buf)
+
+    def _ald_rpmb_write_bl_window(self, buf: bytes):
+        """C912(选 RPMB/存储类型) + C923(下发 131072B 窗口) 写回 RPMB（probe64）。
+
+        C912：XML(97B 含 NUL) → post-cmd OK → 4B 存储类型（UFS=01 00 00 00 / eMMC=00×4）
+              → CMD:END 回 OK\\0 → 等 CMD:START 回 OK\\0
+        C923：XML(196B 含 NUL) → 等 DOWNLOAD-FILE XML(取 packet_length) →
+              _ald_download_file(131072B) → CMD:END 回 OK\\0 → 等 CMD:START 回 OK\\0
+        """
+        x = self.xflash
+        # ---- C912 ----
+        xml = x.cmd.create_cmd("C912")
+        raw = xml.encode("utf-8") + b"\x00"
+        self.debug(f"[ald:C912] XML len={len(raw)}")
+        if not x._ald_send_raw(raw):
+            raise Exception("C912 发送失败")
+        resp = x._ald_read_post_cmd_response(optional=False, timeout=6.0)
+        self.debug(f"[ald:C912] post-cmd resp={str(resp)[:80]!r}")
+        flashtype = ""
+        try:
+            flashtype = (x.daconfig.storage.flashtype or "").lower()
+        except Exception:
+            pass
+        tx = b"\x01\x00\x00\x00" if flashtype == "ufs" else b"\x00\x00\x00\x00"
+        if not x._ald_send_raw(tx):
+            raise Exception("C912 存储类型写失败")
+        self.debug(f"[ald:C912] storage type tx={tx.hex()} (flashtype={flashtype!r})")
+        x._ald_lifetime_ack(True, stage="custom cmd end", timeout=6.0)
+        x._ald_drain_to_cmd_start(stage="after custom", timeout=8.0, hold_start=False)
+
+        # ---- C923 ----
+        xml = x.cmd.create_cmd("C923", {"arg": ["<partition>0</partition><start_sector>0</start_sector>"
+                                                 "<sectors_count>512</sectors_count>"]})
+        raw = xml.encode("utf-8") + b"\x00"
+        self.debug(f"[ald:C923] XML len={len(raw)}")
+        if not x._ald_send_raw(raw):
+            raise Exception("C923 发送失败")
+        first_resp = None
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            flow = x._ald_read_flow(timeout=6.0, stage="C923")
+            if not flow:
+                continue
+            text = x._ald_flow_text(flow)
+            if "<command>CMD:DOWNLOAD-FILE</command>" in text:
+                first_resp = text
+                break
+            if text == "OK" or text.startswith("OK@"):
+                continue   # post-cmd ack，后面的 DOWNLOAD-FILE 是下一帧
+            if text.startswith("<"):
+                continue   # 其它 XML 帧，继续等 DOWNLOAD-FILE
+        if first_resp is None:
+            raise Exception("C923 未收到 DOWNLOAD-FILE 应答")
+        self.debug(f"[ald:C923] DOWNLOAD-FILE: {first_resp[:120]!r}")
+        x._ald_download_file(bytes(buf), first_resp=first_resp)
+        x._ald_lifetime_ack(True, stage="custom cmd end", timeout=6.0)
+        x._ald_drain_to_cmd_start(stage="after custom", timeout=8.0, hold_start=False)
+
+    def _ald_rpmb_clear_bl_flag(self):
+        """C922 读窗口 → 校验布局 → flag!=0 时置 0 并通过 C912/C923 写回。
+
+        返回 (ok, msg)。布局非法返回 False；flag 已 0 跳过写回（probe64 #3）。
+        """
+        try:
+            buf = bytearray(self._ald_rpmb_read_bl_window())
+        except Exception as e:
+            self.error(f"[ald:RPMB] C922 读取失败: {e}")
+            return False, f"解锁失败（RPMB读取失败: {e}）"
+        if len(buf) < self.RPMB_BL_FLAG_OFF + 4:
+            self.error(f"[ald:RPMB] 窗口长度不足: {len(buf)}")
+            return False, "解锁失败（RPMB非法）"
+        words = unpack("<4I", buf[self.RPMB_BL_LAYOUT_OFF:self.RPMB_BL_LAYOUT_OFF + 16])
+        flag = unpack("<I", buf[self.RPMB_BL_FLAG_OFF:self.RPMB_BL_FLAG_OFF + 4])[0]
+        self.info(f"[ald:RPMB] len={len(buf)} layout_words={words} flag={flag}")
+        if words[0] != 0 or words[1] != 1 or words[2] != 0 or words[3] not in (0, 1):
+            self.error(f"[ald:RPMB] 布局非法: {words}")
+            return False, "解锁失败（RPMB非法）"
+        if flag == 0:
+            self.info("[ald:RPMB] BL unlock flag 已为 0，无需写回")
+            return True, ""
+        buf[self.RPMB_BL_FLAG_OFF:self.RPMB_BL_FLAG_OFF + 4] = pack("<I", 0)
+        try:
+            self._ald_rpmb_write_bl_window(bytes(buf))
+        except Exception as e:
+            self.error(f"[ald:RPMB] C912/C923 写回失败: {e}")
+            return False, f"解锁失败（RPMB写回失败: {e}）"
+        self.info("[ald:RPMB] BL unlock flag 已写回 0（C922 -> C912 -> C923）")
+        return True, ""
+
     def seccfg(self, lockflag, critical=False):
         if lockflag not in ["unlock", "lock"]:
             return False, "Valid flags are: unlock, lock"
@@ -1201,6 +1320,15 @@ class XmlFlashExt(metaclass=LogBase):
             return False, writedata
         if len(writedata) % guid_gpt.sectorsize != 0:
             writedata += b"\x00" * (guid_gpt.sectorsize - (len(writedata) % guid_gpt.sectorsize))
+        # 解锁：先把 RPMB BL unlock flag 写回 0（C922 读窗校验 → C912/C923 写回），
+        # 再写 seccfg。Alderbridge 顺序是 C922 读窗在 seccfg 前、C923 写回在 seccfg 后；
+        # 真机 v24 在写 seccfg 成功后设备即断连（PermissionError 13/31），所以把
+        # 写回提前到 seccfg 之前，确保即便写 seccfg 后设备立即重启，flag 也已落盘。
+        if lockflag == "unlock":
+            ok, rpmb_msg = self._ald_rpmb_clear_bl_flag()
+            if not ok:
+                self.error(rpmb_msg)
+                return False, rpmb_msg
         if self.xflash.writeflash(addr=partition.sector * guid_gpt.sectorsize,
                                   length=len(writedata),
                                   filename="", wdata=writedata, parttype=parttype, display=True):

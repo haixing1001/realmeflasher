@@ -22,6 +22,26 @@ from mtkclient.Library.Partitions.gpt import GptSettings
 metamodes = "[FASTBOOT, FACTFACT, METAMETA, FACTORYM, ADVEMETA, AT+NBOOT]"
 
 
+def _is_device_gone(exc):
+    """判断异常是否为设备写入后重启/掉线导致的端口失效。
+
+    真机表现：pyserial 在 usbread 里设置 timeout 触发 _reconfigure_port 抛
+    PermissionError(13, '连到系统上的设备没有发挥作用。', None, 31)，被
+    包装成 "Cannot configure port, something went wrong. Original message: ..."。
+    也兼容 WriteFile/ClearCommError failed 与 errno 31。
+    """
+    msg = str(exc)
+    if "Cannot configure port" in msg or "连到系统上的设备没有发挥作用" in msg:
+        return True
+    if "WriteFile failed" in msg or "ClearCommError failed" in msg:
+        return True
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in (13, 31):
+        return True
+    return "PermissionError(13" in msg and "31" in msg
+
+
 class ArgHandler(metaclass=LogBase):
     def __init__(self, args, config):
         self.__logger, self.info, self.debug, self.warning, self.error = logsetup(self, self.__logger,
@@ -537,8 +557,14 @@ class Main(metaclass=LogBase):
                 except SystemExit as e:
                     rc = int(e.code or 0)
                 except Exception as e:
-                    print("@@MTKFLASH_ERROR@@ %s" % e, flush=True)
-                    rc = 1
+                    if _is_device_gone(e) and getattr(da_handler, "_last_op_ok", False):
+                        # 写入已成功收尾，随后设备自动重启/掉线导致端口失效：
+                        # 这不是命令失败，按成功返回，避免 GUI 误报 [失败] 退出码 1。
+                        print("[设备] 写入已成功，设备断开并重启（正常现象）", flush=True)
+                        rc = 0
+                    else:
+                        print("@@MTKFLASH_ERROR@@ %s" % e, flush=True)
+                        rc = 1
                 print("@@MTKFLASH_END %s %d@@" % (cid, rc), flush=True)
             try:
                 mtk.close()
