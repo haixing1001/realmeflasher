@@ -1045,9 +1045,11 @@ class XmlFlashExt(metaclass=LogBase):
           XML(CMD:C913) -> 读应答 -> 4B 头 [cryptmode, swcrypt, encrypt?1:0, xor?1:0]
           -> 32B 零 -> 8B seed("12abcdef") -> [32B aeskey，仅 cryptmode != UNLOCK]
           -> u32 LE len -> data(32B)
-          -> 连续读两帧 32B：第 1 帧须以 00 00 开头，第 2 帧才是结果
+          -> 连续读 2 帧 32B：第 1 帧即 SEJ 结果（真机实测 decrypt 返回
+             7ec2e741...，与 seccfg 28B 头 sha256 完全一致；oracle mock
+             下为 00 00 开头，前缀不可作约束），第 2 帧若存在则忽略（仅记录）。
           -> CMD:END/CMD:START 握手收尾。
-        成功返回 (0, r2)，失败返回 (-1, b"")。
+        成功返回 (0, r1)，失败返回 (-1, b"")。
         """
         if aeskey is None:
             aeskey = bytes.fromhex("0102030405060708090A0B0C0D0E0F1011120B1415161718191A1B1C00000000")
@@ -1096,16 +1098,17 @@ class XmlFlashExt(metaclass=LogBase):
                         finished = True
                         break
                     continue
-                if r1 is None:
-                    if len(raw) == 32 and bytes(raw)[:2] == b"\x00\x00":
+                if len(raw) == 32:
+                    if r1 is None:
                         r1 = bytes(raw)
+                        self.debug(f"[ald:C913] 结果帧 head={r1[:4].hex()}")
                         continue
-                    self.error(f"[ald:C913] 第 1 帧非法: len={len(raw)} head={bytes(raw)[:4].hex()}")
-                    break
-                if r2 is None and len(raw) == 32:
-                    r2 = bytes(raw)
-                    break
-                self.error(f"[ald:C913] 第 2 帧非法: len={len(raw)} head={bytes(raw)[:4].hex()}")
+                    if r2 is None:
+                        r2 = bytes(raw)
+                        self.debug(f"[ald:C913] 附加帧 head={r2[:4].hex()} (忽略)")
+                        continue
+                    continue
+                self.error(f"[ald:C913] 非法帧: len={len(raw)} head={bytes(raw)[:4].hex()}")
                 break
 
             if not finished:
@@ -1130,11 +1133,11 @@ class XmlFlashExt(metaclass=LogBase):
                     else:
                         empties = 0
 
-            if r1 is None or r2 is None:
-                self.error(f"[ald:C913] SEJ 失败 (r1={'ok' if r1 else 'none'}, r2={'ok' if r2 else 'none'})")
+            if r1 is None:
+                self.error(f"[ald:C913] SEJ 失败 (未收到 32 字节结果帧)")
                 return -1, b""
             self.info(f"[ald:C913] SEJ 成功 (encrypt={encrypt}, xor={enxor})")
-            return 0, r2
+            return 0, r1
         except Exception as e:
             self.error(f"[ald:C913] 异常: {e}")
             return -1, b""
