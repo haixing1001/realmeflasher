@@ -156,7 +156,9 @@ class SecCfgV4(metaclass=LogBase):
         if self.hwtype == "SW":
             enc_hash = self.hwc.sej.sej_sec_cfg_sw(dec_hash, encrypt=True)
         elif self.hwtype == "HW":
-            status, enc_hash = self.custom_sej_hw(encrypt=False,
+            # 写回时必须 encrypt=True（Alderbridge reseal_seccfg_v4 实测 kwargs：
+            # encrypt=True, cryptmode=3, xor=False；此处上游写 False 会产出错误哈希）
+            status, enc_hash = self.custom_sej_hw(encrypt=True,
                                                   data=dec_hash,
                                                   cryptmode=sej_cryptmode.UNLOCK,
                                                   otp=self.mtk.config.get_otp(),
@@ -165,7 +167,7 @@ class SecCfgV4(metaclass=LogBase):
                                                       "0102030405060708090A0B0C0D0E0F1011120B1415161718191A1B1C00000000"),
                                                   enxor=False)
         elif self.hwtype == "HWXOR":
-            status, enc_hash = self.custom_sej_hw(encrypt=False,
+            status, enc_hash = self.custom_sej_hw(encrypt=True,
                                                   data=dec_hash,
                                                   cryptmode=sej_cryptmode.UNLOCK,
                                                   otp=self.mtk.config.get_otp(),

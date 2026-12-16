@@ -1036,39 +1036,108 @@ class XmlFlashExt(metaclass=LogBase):
     def custom_sej_hw(self, encrypt: bool, data: bytes, cryptmode: int = sej_cryptmode.HW_ENCRYPTED_5G,
                       swcrypt: int = 0,
                       otp=None, seed=None,
-                      unlock: bool = False, aeskey: bytes = None, enxor: bool = False):
+                      unlock: bool = False, aeskey: bytes = None, enxor: bool = False,
+                      timeout: float = 5.0):
+        """OPPO/MT6989 私有 C913 SEJ 运算（32 字节定长）。
+
+        OPPO DA 不接受旧式 CMD:CUSTOMSEJ（发送后设备 USB 直接掉线，
+        Windows error 31），实际走 Alderbridge 同款私有通道 C913：
+          XML(CMD:C913) -> 读应答 -> 4B 头 [cryptmode, swcrypt, encrypt?1:0, xor?1:0]
+          -> 32B 零 -> 8B seed("12abcdef") -> [32B aeskey，仅 cryptmode != UNLOCK]
+          -> u32 LE len -> data(32B)
+          -> 连续读两帧 32B：第 1 帧须以 00 00 开头，第 2 帧才是结果
+          -> CMD:END/CMD:START 握手收尾。
+        成功返回 (0, r2)，失败返回 (-1, b"")。
+        """
         if aeskey is None:
             aeskey = bytes.fromhex("0102030405060708090A0B0C0D0E0F1011120B1415161718191A1B1C00000000")
-        if otp is None:
-            otp = b"\x00" * 32
         if seed is None:
             seed = b"12abcdef"
-        xmlcmd = self.xflash.cmd.create_cmd("CUSTOMSEJ")
-        if self.xsend(xmlcmd):
-            result = self.xflash.get_response()
-            if result == "OK":
-                val = ((enxor & 0xFF) << 24) | ((encrypt & 0xFF) << 16) | ((swcrypt & 0xFF) << 8) | (cryptmode & 0xFF)
-                flags = int.to_bytes(val, 4, 'little')
-                self.xsend(flags)
-                self.xsend(otp)
-                self.xsend(seed[:8])
-                if cryptmode != sej_cryptmode.UNLOCK:
-                    self.xsend(aeskey)
-                self.xsend(int.to_bytes(len(data), 4, 'little'))
-                self.xsend(data)
-                status = unpack("<H", self.xflash.get_response(raw=True))[0]
-                data = b""
-                if status == 0:
-                    # CMD:END
-                    data = self.xflash.get_response(raw=True)
-                # CMD:END
-                result = self.xflash.get_response()
-                self.xflash.ack()
-                # CMD:START
-                result = self.xflash.get_response()
-                self.xflash.ack()
-                return status, data
-        return -1, b""
+        if len(data) != 32:
+            self.error(f"[ald:C913] 数据长度非法: {len(data)}（必须 32 字节）")
+            return -1, b""
+        try:
+            xmlcmd = self.xflash.cmd.create_cmd("C913")
+            if not self.xsend(xmlcmd):
+                self.error("[ald:C913] 发送 C913 命令失败")
+                return -1, b""
+            # 与 Alderbridge 一致：先读命令应答再发数据帧
+            resp = self.xflash.get_response()
+            self.debug(f"[ald:C913] post-cmd resp={resp!r}")
+            header = bytes([cryptmode & 0xFF, swcrypt & 0xFF, 1 if encrypt else 0, 1 if enxor else 0])
+            self.xsend(header)
+            self.xsend(b"\x00" * 32)
+            self.xsend(bytes(seed[:8]))
+            if cryptmode != sej_cryptmode.UNLOCK:
+                self.xsend(bytes(aeskey))
+            self.xsend(int.to_bytes(len(data), 4, "little"))
+            self.xsend(bytes(data))
+
+            r1 = None
+            r2 = None
+            finished = False
+            for i in range(16):
+                raw = self.xflash.get_response(raw=True)
+                if not raw:
+                    self.warning(f"[ald:C913] 读帧超时/空帧 (i={i})")
+                    break
+                txt = bytes(raw).rstrip(b"\x00")
+                if not txt:
+                    continue
+                if txt in (b"OK", b"ERR") or txt.startswith(b"OK@"):
+                    continue
+                if txt.startswith(b"<"):
+                    s = txt.decode("utf-8", errors="replace")
+                    if "CMD:END" in s:
+                        self.xflash.ack()
+                        continue
+                    if "CMD:START" in s:
+                        self.xflash.ack()
+                        finished = True
+                        break
+                    continue
+                if r1 is None:
+                    if len(raw) == 32 and bytes(raw)[:2] == b"\x00\x00":
+                        r1 = bytes(raw)
+                        continue
+                    self.error(f"[ald:C913] 第 1 帧非法: len={len(raw)} head={bytes(raw)[:4].hex()}")
+                    break
+                if r2 is None and len(raw) == 32:
+                    r2 = bytes(raw)
+                    break
+                self.error(f"[ald:C913] 第 2 帧非法: len={len(raw)} head={bytes(raw)[:4].hex()}")
+                break
+
+            if not finished:
+                # 收尾：CMD:END -> ack；CMD:START 由 get_command_result 内部 ack
+                empties = 0
+                for _ in range(8):
+                    try:
+                        cmd, _result = self.xflash.get_command_result()
+                    except Exception as e:
+                        self.warning(f"[ald:C913] 收尾异常: {e}")
+                        break
+                    if cmd == "CMD:END":
+                        self.xflash.ack()
+                        empties = 0
+                        continue
+                    if cmd == "CMD:START":
+                        break
+                    if not cmd:
+                        empties += 1
+                        if empties >= 2:
+                            break
+                    else:
+                        empties = 0
+
+            if r1 is None or r2 is None:
+                self.error(f"[ald:C913] SEJ 失败 (r1={'ok' if r1 else 'none'}, r2={'ok' if r2 else 'none'})")
+                return -1, b""
+            self.info(f"[ald:C913] SEJ 成功 (encrypt={encrypt}, xor={enxor})")
+            return 0, r2
+        except Exception as e:
+            self.error(f"[ald:C913] 异常: {e}")
+            return -1, b""
 
     def seccfg(self, lockflag, critical=False):
         if lockflag not in ["unlock", "lock"]:
