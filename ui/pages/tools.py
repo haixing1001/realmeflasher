@@ -273,7 +273,8 @@ class AdvancedFeaturesPage(QWidget):
         lkgrid.addWidget(self.btn_lk_patch, 0, 0)
         lkdesc = BodyLabel(
             "对 MTK LK image（如 lk_a.bin）打 3 个 ARM64 针脚：解锁 fastboot / 去警告 / "
-            "伪装锁状态。输出 patched 镜像后，请在「分区表」页用「写入所选」刷回当前槽 lk 分区。"
+            "伪装锁状态，并用 cert_bypass 重签被修改分区的证书（不重签会因校验失败无限重启）。"
+            "输出 patched 镜像后，请在「分区表」页用「写入所选」刷回当前槽 lk 分区。"
             "刷 LK 有变砖风险，操作前务必备份原镜像。")
         lkdesc.setWordWrap(True)
         lkgrid.addWidget(lkdesc, 0, 1)
@@ -331,8 +332,9 @@ class AdvancedFeaturesPage(QWidget):
         self.main.append_log("[lkpatch] %s\n输出：%s\n" % (rep["message"], out))
         notify_success(
             self, "LK 补丁完成",
-            "%s\n\n输出：%s\n\n请在「分区表」页用「写入所选」把此镜像刷回当前槽 "
-            "lk_a / lk_b 分区。刷 LK 有变砖风险，务必先备份原镜像。" % (rep["message"], out))
+            "%s\n\n输出：%s\n\n已重签证书（%s）。请在「分区表」页用「写入所选」把此镜像刷回当前槽 "
+            "lk_a / lk_b 分区。刷 LK 有变砖风险，务必先备份原镜像。"
+            % (rep["message"], out, "、".join(rep.get("resigned") or []) or "无"))
 
     def set_enabled(self, allowed):
         ok = "reset" in allowed
