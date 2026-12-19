@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """LK 补丁：内嵌 lkpatcher 对 MTK LK image v2 打 ARM64 针脚。
 
-针脚定义来自 RMX5062/MT6989 的实测交接包（README 见 assets/lk_patch/），
-三个针脚：解锁 fastboot / 去警告 / 伪装锁状态，均为字节级替换，不依赖设备。
-
-打完针脚后会调用 lkpatcher 的 cert_bypass 重签被修改分区的 cert2（override 模式），
-否则分区数据与内嵌证书哈希不一致，preloader 校验失败会无限重启。
+RMX5062 / MT6989（542 版 LK 实测）只保留两个功能：
+  spoof_lock       伪回锁：cmdline 写 androidboot.vbmeta.device_state=locked，
+                   androidboot/oplusboot 的 verifiedbootstate 由 orange 改走 green
+  remove_warnings  去黄字：Orange State 警告函数（打印三行 + 睡 5s）直接返回
+改过的 lk 分区哈希已变，打完针脚后必须用 cert bypass(override) 重签 cert2，
+否则 preloader 校验失败会反复重启、进不了 fastboot。542 实测重签后镜像比源大 80B
+（cert2 加长、后续分区后移，尾部是真实证书数据不能裁），刷入正常。
 
 实现策略：vendored lkpatcher + liblk + pyasn1（vendor/），纯函数调用、不 subprocess；
 路径同时兼容源码树与 PyInstaller 冻结环境（_cfg.RES / sys._MEIPASS）。
@@ -165,7 +167,13 @@ def patch_lk_image(src: str, out: str, patches_json: Optional[str] = None,
             if not signed:
                 raise RuntimeError("cert_bypass 未重签任何分区（补丁未落在带证书的分区？）")
             patcher.image.save(out)
-            _normalize_output_size(out, src_size)
+            # override 会把 lk 的 cert2 加长（542 实测 +90B），后续分区整体后移 +80B。
+            # 542 原镜像文件尾紧贴最后一个 cert2（无零填充），所以 oversized 尾部是真实证书数据，
+            # 不能裁剪；只有纯零填充的镜像才裁回源大小，其余保留 +80B 输出（真机 fastboot 可正常刷入）。
+            try:
+                _normalize_output_size(out, src_size)
+            except ValueError:
+                pass
             result["resigned"] = list(signed)
 
         # 重签后校验：不允许残留任何 cert2 不匹配的分区
@@ -181,8 +189,9 @@ def patch_lk_image(src: str, out: str, patches_json: Optional[str] = None,
             return result
 
         result["out_sha256"] = sha256_of(out)
+        # 重签后体积可 >= 源镜像（542 实测 +80B），只要不变小且哈希变化即可
         result["ok"] = (result["out_sha256"] != result["src_sha256"]
-                        and os.path.getsize(out) == src_size)
+                        and os.path.getsize(out) >= src_size)
         if not result["ok"]:
             _discard_output()
             result["message"] = "LK 补丁失败：输出与源镜像相同或大小异常"

@@ -83,6 +83,7 @@ hiddenimports += ["mtk"]
 hiddenimports += ["ui.scatter_export", "ui.official_scatter", "ui.yaml_scatter_to_xml", "ui.lk_patch"]
 # LK 补丁 vendored 包（sys.path 动态加载，静态分析覆盖不到）
 hiddenimports += ["lkpatcher", "lkpatcher.patcher", "lkpatcher.config", "lkpatcher.exceptions",
+                  "lkpatcher.cert_bypass",
                   "liblk", "liblk.image", "liblk.exceptions", "liblk.constants",
                   "liblk.structures", "liblk.structures.header", "liblk.structures.partition",
                   "liblk.structures.certificate",

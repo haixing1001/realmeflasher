@@ -1,12 +1,11 @@
 {
-    "mode": "update",
-    "fastboot": {
-        "1f100071a0000054": "1f10007105000014"
-    },
+    "mode": "replace",
     "remove_warnings": {
         "1f09007141030054": "1f0900711a000014"
     },
     "spoof_lock": {
-        "1f0100714001899a": "1f010071e00309aa"
+        "1f0100714201899a": "1f010071e2030aaa",
+        "9762fcff14ecfeffd1a6feff8ee8fcff": "9762fcff14ecfeff9762fcff8ee8fcff",
+        "ae38feff9568ffff3982fdff3ec5fdff": "ae38feff9568ffffae38feff3ec5fdff"
     }
 }
